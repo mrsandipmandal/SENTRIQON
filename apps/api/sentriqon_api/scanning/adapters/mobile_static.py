@@ -55,8 +55,7 @@ class MobileStaticAdapter(ScannerAdapter):
     def prepare_job(self, job: JobSpec) -> dict[str, object]:
         return {
             "artifacts": [
-                {"id": item.id, "kind": item.kind, "sha256": item.sha256}
-                for item in job.artifacts
+                {"id": item.id, "kind": item.kind, "sha256": item.sha256} for item in job.artifacts
             ]
         }
 

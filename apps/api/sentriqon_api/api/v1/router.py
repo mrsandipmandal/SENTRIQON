@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -22,6 +22,7 @@ from sentriqon_api.db.models import AuditEvent, Finding, FindingEvidence, Report
 from sentriqon_api.errors import NotFound
 from sentriqon_api.scanning import reports as reports_service
 from sentriqon_api.services import approvals, audit, inventory, scopes, targets
+from sentriqon_api.services import artifacts as artifacts_service
 
 router = APIRouter(prefix="/api/v1", tags=["v1"])
 
@@ -174,6 +175,7 @@ def create_plan(
         environment=body.environment,
         adapter_ids=body.adapter_ids,
         auth_profile_id=body.auth_profile_id,
+        artifact_ids=body.artifact_ids,
     )
     audit.record(
         session,
@@ -365,6 +367,69 @@ def list_adapters(
     from sentriqon_api.scanning.registry import list_adapters as _list
 
     return [adapter.plugin_id for adapter in _list()]
+
+
+# --- Phase 4: artifact intake ---------------------------------------------- #
+#
+# The bytes arrive as the raw request body, not multipart form data: this build
+# ships no multipart parser. The filename is a query parameter; the package
+# kind is still detected from the package shape, never trusted from the client.
+# Intake only validates, hashes and stores. Analysis runs in a worker.
+
+
+@router.post("/artifacts", response_model=schemas.ArtifactOut, status_code=201)
+async def upload_artifact(
+    request: Request,
+    filename: str = Query(min_length=1, max_length=255),
+    kind: str | None = Query(default=None),
+    target_id: str | None = Query(default=None),
+    principal: Principal = Depends(_write_access),
+    session: Session = Depends(get_session),
+) -> schemas.ArtifactOut:
+    if target_id:
+        targets.get_target(session, tenant_id=principal.tenant_id, target_id=target_id)
+    stored = artifacts_service.ingest_artifact(
+        session,
+        tenant_id=principal.tenant_id,
+        filename=filename,
+        data=await request.body(),
+        target_id=target_id,
+        declared_kind=kind,
+    )
+    audit.record(
+        session,
+        tenant_id=principal.tenant_id,
+        actor=principal.actor,
+        action="artifact.upload",
+        object_type="artifact",
+        object_id=stored.artifact.id,
+        detail={"kind": stored.artifact.kind, "sha256": stored.artifact.sha256},
+    )
+    session.commit()
+    return schemas.ArtifactOut.model_validate(stored.artifact)
+
+
+@router.get("/artifacts", response_model=list[schemas.ArtifactOut])
+def list_artifacts(
+    principal: Principal = Depends(_read_access),
+    session: Session = Depends(get_session),
+) -> list[schemas.ArtifactOut]:
+    return [
+        schemas.ArtifactOut.model_validate(item)
+        for item in artifacts_service.list_artifacts(session, tenant_id=principal.tenant_id)
+    ]
+
+
+@router.get("/artifacts/{artifact_id}", response_model=schemas.ArtifactOut)
+def get_artifact(
+    artifact_id: str,
+    principal: Principal = Depends(_read_access),
+    session: Session = Depends(get_session),
+) -> schemas.ArtifactOut:
+    artifact = artifacts_service.get_artifact(
+        session, tenant_id=principal.tenant_id, artifact_id=artifact_id
+    )
+    return schemas.ArtifactOut.model_validate(artifact)
 
 
 # --- Phase 3: API / WebSocket inventory ------------------------------------ #

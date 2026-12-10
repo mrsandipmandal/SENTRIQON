@@ -81,7 +81,7 @@ def _attrs(element: ET.Element) -> dict[str, str]:
     attrs: dict[str, str] = {}
     for key, value in element.attrib.items():
         if key.startswith(f"{{{_ANDROID_NS}}}"):
-            attrs[f"android:{key[len(_ANDROID_NS) + 2:]}" ] = value
+            attrs[f"android:{key[len(_ANDROID_NS) + 2 :]}"] = value
         elif key.startswith("{"):
             attrs[_local(key)] = value
         else:
@@ -99,20 +99,16 @@ def manifest_tree(data: bytes) -> AxElement:
     """Decode either a compiled (binary) or a plain-text manifest."""
     if data[:2] == b"PK":
         raise ArtifactError("malformed_manifest", "manifest is unexpectedly compressed")
-    if len(data) >= 2 and data[0:2] in (b"<\x00", b"<?"):
+    if len(data) >= 2 and int.from_bytes(data[:2], "little") == RES_XML_TYPE:
         return parse_axml(data)
-    try:
-        file_type = int.from_bytes(data[:2], "little")
-    except ValueError as exc:  # pragma: no cover - defensive
-        raise ArtifactError("malformed_manifest", "manifest header is unreadable") from exc
-    if file_type == RES_XML_TYPE:
-        return parse_axml(data)
+    # Anything else is treated as text. Refuse DTD/ENTITY before parsing so an
+    # untrusted manifest cannot expand entities or reach external content.
     if b"<!DOCTYPE" in data.upper() or b"<!ENTITY" in data.upper():
         raise ArtifactError(
             "unsafe_manifest", "text manifest declares a DTD; refused as untrusted input"
         )
     try:
-        root = ET.fromstring(data)
+        root = ET.fromstring(data)  # noqa: S314
     except ET.ParseError as exc:
         raise ArtifactError("malformed_manifest", f"manifest is not valid XML: {exc}") from exc
     return _from_etree(root)
@@ -138,9 +134,7 @@ def read_manifest(data: bytes) -> AndroidApp:
             else uses.get("android:minSdkVersion", "minSdkVersion", default="0")
         ),
         target_sdk=_int(
-            None
-            if uses is None
-            else uses.get("android:targetSdkVersion", "targetSdkVersion")
+            None if uses is None else uses.get("android:targetSdkVersion", "targetSdkVersion")
         ),
     )
     for node in root.all("uses-permission"):
@@ -193,9 +187,11 @@ def analyse_manifest(app: AndroidApp) -> list[RawFinding]:
     exposed = [c for c in app.components if c.exported and not c.permission]
     if exposed:
         listing = ", ".join(f"{c.kind} {c.name}" for c in exposed[:10])
-        detail = " (exported implicitly via an intent filter)" if any(
-            c.implicit_export for c in exposed
-        ) else ""
+        detail = (
+            " (exported implicitly via an intent filter)"
+            if any(c.implicit_export for c in exposed)
+            else ""
+        )
         findings.append(
             RawFinding(
                 title="Exported app component has no permission guard",
@@ -222,12 +218,12 @@ def analyse_manifest(app: AndroidApp) -> list[RawFinding]:
                 confidence="high",
                 affected_location=f"apk:{app.package}#application",
                 description=(
-                    "android:debuggable=\"true\" allows attaching a debugger and "
+                    'android:debuggable="true" allows attaching a debugger and '
                     "reading app-private data on a compromised device."
                 ),
                 cwe_ids=["CWE-489"],
                 standard_refs=["OWASP-MASVS-2.0:RESILIENCE-2"],
-                evidence="android:debuggable=\"true\"",
+                evidence='android:debuggable="true"',
             )
         )
 
@@ -258,12 +254,12 @@ def analyse_manifest(app: AndroidApp) -> list[RawFinding]:
                 confidence="high",
                 affected_location=f"apk:{app.package}#application",
                 description=(
-                    "android:usesCleartextTraffic=\"true\" without a network security "
+                    'android:usesCleartextTraffic="true" without a network security '
                     "config allows plaintext HTTP to any host."
                 ),
                 cwe_ids=["CWE-319"],
                 standard_refs=["OWASP-MASVS-2.0:NETWORK-1"],
-                evidence="usesCleartextTraffic=\"true\"",
+                evidence='usesCleartextTraffic="true"',
             )
         )
 
@@ -296,8 +292,7 @@ def analyse_manifest(app: AndroidApp) -> list[RawFinding]:
                 affected_location=f"apk:{app.package}#permissions",
                 description=(
                     "The package requests permissions that widen the impact of a "
-                    "compromise; confirm each is required by the product: "
-                    + ", ".join(dangerous)
+                    "compromise; confirm each is required by the product: " + ", ".join(dangerous)
                 ),
                 cwe_ids=["CWE-250"],
                 standard_refs=["OWASP-MASVS-2.0:PRIVACY-1"],

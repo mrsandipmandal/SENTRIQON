@@ -128,6 +128,7 @@ class PlanCreate(BaseModel):
     environment: str = "staging"
     adapter_ids: list[str] | None = None
     auth_profile_id: str | None = None
+    artifact_ids: list[str] | None = None
 
 
 class PlanOut(OrmModel):
@@ -137,6 +138,7 @@ class PlanOut(OrmModel):
     profile: str
     environment: str
     adapter_ids: list[str]
+    artifact_ids: list[str] = []
     auth_profile_id: str | None
     status: str
     created_at: datetime
@@ -234,6 +236,23 @@ class ReportOut(OrmModel):
     format: str
     status: str
     sha256: str
+    created_at: datetime
+
+
+# --- artifacts (Phase 4) --------------------------------------------------- #
+
+
+class ArtifactOut(OrmModel):
+    """Intake record. Storage path and bytes are never exposed."""
+
+    id: str
+    target_id: str | None
+    filename: str
+    kind: str
+    media_type: str
+    sha256: str
+    size_bytes: int
+    status: str
     created_at: datetime
 
 

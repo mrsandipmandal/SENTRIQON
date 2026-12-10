@@ -28,9 +28,14 @@ from sentriqon_api.errors import NotFound
 from sentriqon_api.scanning.contracts import ArtifactRef, JobSpec
 from sentriqon_api.scanning.egress import EgressGuard
 from sentriqon_api.scanning.normalizer import normalize
-from sentriqon_api.scanning.registry import DEFAULT_WEB_ADAPTERS, get_adapter
-from sentriqon_api.services import approvals, artifacts as artifacts_service, audit, inventory
-from sentriqon_api.services import scopes, targets
+from sentriqon_api.scanning.registry import (
+    DEFAULT_API_ADAPTERS,
+    DEFAULT_MOBILE_ADAPTERS,
+    DEFAULT_WEB_ADAPTERS,
+    get_adapter,
+)
+from sentriqon_api.services import approvals, audit, inventory, scopes, targets
+from sentriqon_api.services import artifacts as artifacts_service
 
 _TERMINAL = frozenset({"completed", "failed", "cancelled"})
 
@@ -90,9 +95,7 @@ def _job(session: Session, scan: Scan, plan: ScanPlan, scope: Scope) -> JobSpec:
     )
 
 
-def _plan_artifacts(
-    session: Session, tenant_id: str, plan: ScanPlan
-) -> list[Artifact]:
+def _plan_artifacts(session: Session, tenant_id: str, plan: ScanPlan) -> list[Artifact]:
     resolved: list[Artifact] = []
     for artifact_id in plan.artifact_ids or []:
         resolved.append(
@@ -188,11 +191,18 @@ def run_scan(
     job = _job(session, scan, plan, scope)
     egress = guard or EgressGuard.from_scope(scope)
 
-    selected = (
-        tuple(adapter_ids)
-        if adapter_ids is not None
-        else tuple(plan.adapter_ids or DEFAULT_WEB_ADAPTERS)
-    )
+    if adapter_ids is not None:
+        selected = tuple(adapter_ids)
+    elif plan.adapter_ids:
+        selected = tuple(plan.adapter_ids)
+    elif _needs_artifacts(plan):
+        selected = DEFAULT_MOBILE_ADAPTERS
+    elif plan.profile in {"passive", "safe_active", "authenticated"} and (
+        job.inventory or job.ws_contract is not None
+    ):
+        selected = DEFAULT_API_ADAPTERS
+    else:
+        selected = DEFAULT_WEB_ADAPTERS
 
     completed = 0
     for plugin_id in selected:

@@ -74,9 +74,7 @@ def inspect_container(data: bytes, limits: Limits | None = None) -> list[str]:
     if not infos:
         raise ArtifactError("empty_container", "package contains no entries")
     if len(infos) > caps.max_entries:
-        raise ArtifactError(
-            "too_many_entries", f"package has more than {caps.max_entries} entries"
-        )
+        raise ArtifactError("too_many_entries", f"package has more than {caps.max_entries} entries")
 
     total_uncompressed = 0
     total_compressed = 0
@@ -99,15 +97,11 @@ def inspect_container(data: bytes, limits: Limits | None = None) -> list[str]:
             f"package expands beyond {caps.max_total_uncompressed} bytes",
         )
     if total_compressed and total_uncompressed / total_compressed > caps.max_ratio:
-        raise ArtifactError(
-            "decompression_ratio", "package compression ratio looks like a bomb"
-        )
+        raise ArtifactError("decompression_ratio", "package compression ratio looks like a bomb")
     return names
 
 
-def read_member(
-    data: bytes, name: str, *, max_bytes: int = DEFAULT_MAX_MEMBER_BYTES
-) -> bytes:
+def read_member(data: bytes, name: str, *, max_bytes: int = DEFAULT_MAX_MEMBER_BYTES) -> bytes:
     """Read one member with a hard byte cap. Raises ``ArtifactError`` if absent."""
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         try:

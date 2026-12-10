@@ -55,7 +55,9 @@ def parse_macho(data: bytes) -> MachOInfo:
     if magic == _FAT_MAGIC:
         count = struct.unpack_from(">I", data, 4)[0]
         if not 1 <= count <= 64:
-            raise ArtifactError("malformed_binary", "fat binary declares an implausible slice count")
+            raise ArtifactError(
+                "malformed_binary", "fat binary declares an implausible slice count"
+            )
         offset, size = struct.unpack_from(">II", data, 16)
         if offset + size > len(data) or size == 0:
             raise ArtifactError("malformed_binary", "fat binary slice is out of bounds")
@@ -91,7 +93,9 @@ def parse_macho(data: bytes) -> MachOInfo:
 
 
 def _info_plist(data: bytes) -> tuple[str, dict[str, Any]]:
-    members = find_members(data, lambda name: name.startswith("Payload/") and name.endswith(".app/Info.plist"))
+    members = find_members(
+        data, lambda name: name.startswith("Payload/") and name.endswith(".app/Info.plist")
+    )
     if not members:
         raise ArtifactError("member_missing", "IPA has no Payload/*.app/Info.plist")
     member = sorted(members, key=len)[0]
@@ -230,7 +234,9 @@ def analyse_bundle(bundle: AppleBundle) -> list[RawFinding]:
                 severity="info",
                 confidence="medium",
                 affected_location=f"{location}#MinimumOSVersion",
-                description="Info.plist has no MinimumOSVersion; the supported baseline is unknown.",
+                description=(
+                    "Info.plist has no MinimumOSVersion; the supported baseline is unknown."
+                ),
                 cwe_ids=[],
                 standard_refs=["OWASP-MASVS-2.0:PLATFORM-7"],
                 evidence="MinimumOSVersion missing",

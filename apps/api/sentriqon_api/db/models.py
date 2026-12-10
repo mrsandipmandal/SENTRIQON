@@ -149,9 +149,7 @@ class Artifact(Base):
     """
 
     __tablename__ = "artifacts"
-    __table_args__ = (
-        UniqueConstraint("tenant_id", "sha256", name="uq_artifact_sha256"),
-    )
+    __table_args__ = (UniqueConstraint("tenant_id", "sha256", name="uq_artifact_sha256"),)
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("art"))
     tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"), nullable=False, index=True)

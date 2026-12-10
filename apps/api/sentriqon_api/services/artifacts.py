@@ -152,9 +152,7 @@ def ingest_artifact(
 
 def get_artifact(session: Session, *, tenant_id: str, artifact_id: str) -> Artifact:
     artifact = session.scalar(
-        select(Artifact).where(
-            Artifact.id == artifact_id, Artifact.tenant_id == tenant_id
-        )
+        select(Artifact).where(Artifact.id == artifact_id, Artifact.tenant_id == tenant_id)
     )
     if artifact is None:
         raise NotFound("artifact not found")

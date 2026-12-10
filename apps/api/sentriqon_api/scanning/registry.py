@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from sentriqon_api.scanning.adapters.api_inventory import ApiInventoryAdapter
-from sentriqon_api.scanning.adapters.mock_lab import MockLabAdapter
 from sentriqon_api.scanning.adapters.mobile_static import MobileStaticAdapter
+from sentriqon_api.scanning.adapters.mock_lab import MockLabAdapter
 from sentriqon_api.scanning.adapters.nuclei import NucleiAdapter
 from sentriqon_api.scanning.adapters.schemathesis import SchemathesisAdapter
 from sentriqon_api.scanning.adapters.tls import TlsAdapter
