@@ -30,8 +30,10 @@ from sentriqon_api.scanning.egress import EgressGuard
 from sentriqon_api.scanning.normalizer import normalize
 from sentriqon_api.scanning.registry import (
     DEFAULT_API_ADAPTERS,
+    DEFAULT_AVAILABILITY_ADAPTERS,
     DEFAULT_DESKTOP_ADAPTERS,
     DEFAULT_MOBILE_ADAPTERS,
+    DEFAULT_NETWORK_ADAPTERS,
     DEFAULT_WEB_ADAPTERS,
     get_adapter,
 )
@@ -81,6 +83,8 @@ def _job(session: Session, scan: Scan, plan: ScanPlan, scope: Scope) -> JobSpec:
             session, tenant_id=scan.tenant_id, target_id=plan.target_id
         ),
         auth_profile=auth_profile,
+        exclusions=tuple(str(item) for item in (scope.exclusions or [])),
+        allow_private=bool(scope.allow_private),
         artifacts=tuple(
             ArtifactRef(
                 id=item.id,
@@ -157,6 +161,22 @@ def _revalidate(
         problems.append("auth_profile_missing")
     if _needs_artifacts(plan) and not plan.artifact_ids:
         problems.append("artifact_missing")
+    if plan.profile == "availability_controlled":
+        # §5.12/§8.4: load needs its own written approval and a hard budget.
+        # The scope row already carries rate, concurrency and duration, but
+        # validate it again here in case it was edited after queueing.
+        from sentriqon_api.scanning.network import LoadBudget, budget_problems  # noqa: PLC0415 import cycle guard
+
+        budget = LoadBudget(
+            max_requests_per_second=int(scope.max_requests_per_second),
+            max_concurrency=int(scope.max_concurrency),
+            max_duration_seconds=int(scope.max_duration_seconds),
+            max_total_requests=int(scope.max_requests_per_second) * int(scope.max_duration_seconds),
+            max_data_transfer_bytes=int(scope.max_requests_per_second)
+            * int(scope.max_duration_seconds)
+            * 8192,
+        )
+        problems.extend(budget_problems(budget))
     return problems
 
 
@@ -214,10 +234,14 @@ def run_scan(
             selected = DEFAULT_MOBILE_ADAPTERS + DEFAULT_DESKTOP_ADAPTERS
         else:
             selected = DEFAULT_MOBILE_ADAPTERS
+    elif plan.profile == "availability_controlled":
+        selected = DEFAULT_AVAILABILITY_ADAPTERS
     elif plan.profile in {"passive", "safe_active", "authenticated"} and (
         job.inventory or job.ws_contract is not None
     ):
         selected = DEFAULT_API_ADAPTERS
+    elif target.kind == "network":
+        selected = DEFAULT_NETWORK_ADAPTERS
     else:
         selected = DEFAULT_WEB_ADAPTERS
 

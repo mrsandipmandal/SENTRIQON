@@ -60,6 +60,10 @@ class JobSpec:
     auth_profile: str | None = None
     #: Uploaded mobile/desktop packages attached to the plan (Phase 4).
     artifacts: tuple[ArtifactRef, ...] = ()
+    #: Explicit scope exclusions; excluded hosts/CIDRs never get findings (§8.2).
+    exclusions: tuple[str, ...] = ()
+    #: True only for a lab/local scope that opted in to private ranges (§8.3).
+    allow_private: bool = False
 
 
 @dataclass

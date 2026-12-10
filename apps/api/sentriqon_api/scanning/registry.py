@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 from sentriqon_api.scanning.adapters.api_inventory import ApiInventoryAdapter
+from sentriqon_api.scanning.adapters.availability import AvailabilityAdapter
 from sentriqon_api.scanning.adapters.desktop_static import DesktopStaticAdapter
 from sentriqon_api.scanning.adapters.mobile_static import MobileStaticAdapter
 from sentriqon_api.scanning.adapters.mock_lab import MockLabAdapter
+from sentriqon_api.scanning.adapters.network_inventory import NetworkInventoryAdapter
+from sentriqon_api.scanning.adapters.nmap_scan import NmapAdapter
 from sentriqon_api.scanning.adapters.nuclei import NucleiAdapter
 from sentriqon_api.scanning.adapters.schemathesis import SchemathesisAdapter
 from sentriqon_api.scanning.adapters.tls import TlsAdapter
@@ -25,6 +28,9 @@ _ADAPTERS: dict[str, ScannerAdapter] = {
         WebSocketAdapter(),
         MobileStaticAdapter(),
         DesktopStaticAdapter(),
+        NetworkInventoryAdapter(),
+        NmapAdapter(),
+        AvailabilityAdapter(),
     )
 }
 
@@ -36,6 +42,10 @@ DEFAULT_API_ADAPTERS: tuple[str, ...] = ("api-inventory", "schemathesis", "webso
 DEFAULT_MOBILE_ADAPTERS: tuple[str, ...] = ("mobile-static",)
 # Desktop artifacts: static PE/Mach-O/package analysis only (no VM runner yet).
 DEFAULT_DESKTOP_ADAPTERS: tuple[str, ...] = ("desktop-static",)
+# Network scope: static declared-scope inventory by default; nmap needs the
+# binary. Availability load runs only on the availability_controlled profile.
+DEFAULT_NETWORK_ADAPTERS: tuple[str, ...] = ("network-inventory", "nmap")
+DEFAULT_AVAILABILITY_ADAPTERS: tuple[str, ...] = ("availability",)
 
 
 class UnknownAdapter(KeyError):
