@@ -1,0 +1,140 @@
+"""Semgrep adapter (spec §5.10).
+
+Builds a fixed argv list and parses Semgrep JSON. The adapter is unavailable
+unless a ``semgrep`` binary is installed in the worker image. It scans only an
+uploaded artifact path resolved by the worker with the built-in auto rules.
+It never runs a supplied rule path or an arbitrary command from a client.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from sentriqon_api.scanning.contracts import (
+    AdapterHealth,
+    AdapterUnavailable,
+    JobSpec,
+    RawFinding,
+    ScannerAdapter,
+)
+from sentriqon_api.scanning.egress import EgressGuard
+
+
+class SemgrepAdapter(ScannerAdapter):
+    plugin_id = "semgrep"
+    name = "Semgrep"
+    version = "1.80.0"
+    asset_types = ("source",)
+    capabilities = ("sast_pattern_scan",)
+    limitations = (
+        "Runs only when semgrep is installed in the worker image.",
+        "Uses the built-in auto ruleset on a stored artifact path only.",
+        "No supplied rule, script, or build command runs.",
+    )
+
+    def _binary(self) -> str | None:
+        return shutil.which("semgrep")
+
+    def health(self) -> AdapterHealth:
+        binary = self._binary()
+        return AdapterHealth(
+            self.plugin_id, binary is not None, self.version, binary or "semgrep not found"
+        )
+
+    def validate_config(self, job: JobSpec) -> None:
+        if not job.artifacts:
+            raise ValueError("Semgrep requires at least one uploaded artifact")
+
+    def prepare_job(self, job: JobSpec) -> dict[str, Any]:
+        return {
+            "artifacts": [
+                {"id": item.id, "kind": item.kind, "path": item.path} for item in job.artifacts
+            ]
+        }
+
+    def build_argv(self, job: JobSpec, report_path: str) -> list[str]:
+        binary = self._binary()
+        if binary is None:
+            raise AdapterUnavailable("Semgrep is not installed in this worker image")
+        if not job.artifacts:
+            raise ValueError("Semgrep requires at least one uploaded artifact")
+        return [
+            binary,
+            "scan",
+            "--config",
+            "auto",
+            "--json",
+            "--output",
+            report_path,
+            "--",
+            job.artifacts[0].path,
+        ]
+
+    def execute(self, job: JobSpec, guard: EgressGuard) -> list[RawFinding]:
+        del guard
+        self.validate_config(job)
+        with tempfile.TemporaryDirectory(prefix="semgrep-") as tmp:
+            report_path = str(Path(tmp) / "semgrep.json")
+            argv = self.build_argv(job, report_path)
+            subprocess.run(  # noqa: S603
+                argv,
+                check=True,
+                shell=False,
+                timeout=job.max_duration_seconds,
+                capture_output=True,
+            )
+            data = json.loads(Path(report_path).read_text(encoding="utf-8"))
+        return parse_semgrep_report(data)
+
+
+def _severity(value: Any) -> str:
+    text = str(value or "info").lower()
+    if text in {"critical", "high", "medium", "low", "info"}:
+        return text
+    if text == "error":
+        return "high"
+    if text == "warning":
+        return "medium"
+    return "info"
+
+
+def parse_semgrep_report(data: dict[str, Any]) -> list[RawFinding]:
+    findings: list[RawFinding] = []
+    for result in data.get("results", []) or []:
+        if not isinstance(result, dict):
+            continue
+        path = str(result.get("path", "unknown"))
+        check_id = str(result.get("check_id", "semgrep"))
+        start = result.get("start", {}) if isinstance(result.get("start"), dict) else {}
+        line = start.get("line", "")
+        location = f"artifact:{path}#{check_id}"
+        if line:
+            location = f"artifact:{path}:{line}#{check_id}"
+        findings.append(
+            RawFinding(
+                title=f"Semgrep finding: {check_id}",
+                category="source_code_pattern",
+                severity=_severity(
+                    result.get("extra", {}).get("severity")
+                    if isinstance(result.get("extra"), dict)
+                    else "info"
+                ),
+                confidence="medium",
+                affected_location=location,
+                description=str(
+                    result.get("extra", {}).get("message", "")
+                    if isinstance(result.get("extra"), dict)
+                    else ""
+                ),
+                cwe_ids=[],
+                standard_refs=["ISO27001-A.8.28"],
+                evidence=f"{path}:{line} {check_id}".strip(),
+                raw={"check_id": check_id},
+            )
+        )
+    return findings

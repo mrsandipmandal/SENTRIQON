@@ -8,8 +8,10 @@ executes anything: analysis belongs to a worker adapter.
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 import re
+import tarfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -24,6 +26,7 @@ from sentriqon_api.scanning.artifacts.container import (
     inspect_container,
     looks_like_zip,
 )
+from sentriqon_api.scanning.cloud import parse_sbom
 
 _SAFE_SEGMENT = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _KIND_SUFFIX = {
@@ -38,6 +41,9 @@ _KIND_SUFFIX = {
     "macapp": ".zip",
     "dmg": ".dmg",
     "pkg": ".pkg",
+    "source": ".zip",
+    "sbom": ".json",
+    "image": ".tar",
 }
 _MEDIA_TYPES = {
     "apk": "application/vnd.android.package-archive",
@@ -51,8 +57,11 @@ _MEDIA_TYPES = {
     "macapp": "application/zip",
     "dmg": "application/octet-stream",
     "pkg": "application/octet-stream",
+    "source": "application/zip",
+    "sbom": "application/json",
+    "image": "application/x-tar",
 }
-#: Mobile (Phase 4) and desktop (Phase 5) artifact kinds (§22).
+#: Mobile (Phase 4), desktop (Phase 5) and supply-chain (Phase 7) artifact kinds (§22).
 KNOWN_KINDS = frozenset(_KIND_SUFFIX)
 
 
@@ -93,6 +102,12 @@ def detect_kind(names: list[str], declared: str | None, data: bytes = b"") -> st
     if has_appx_manifest:
         # Declared kind may refine MSIX vs APPX (same container); default msix.
         return declared if declared in {"msix", "appx"} else "msix"
+    if names and declared == "source":
+        return "source"
+    if _looks_like_sbom(data):
+        return "sbom"
+    if _looks_like_image_tar(data):
+        return "image"
     if looks_like_pe(data):
         return declared if declared in {"exe", "dll"} else "exe"
     if looks_like_msi(data):
@@ -106,9 +121,26 @@ def detect_kind(names: list[str], declared: str | None, data: bytes = b"") -> st
     raise PolicyViolation(
         "unsupported_artifact",
         "package is not a supported APK, IPA, EXE/DLL, MSI, MSIX/APPX, "
-        "macOS app bundle or Mach-O binary",
+        "macOS app bundle, Mach-O binary, source archive, SBOM or image tar",
         status_code=415,
     )
+
+
+def _looks_like_sbom(data: bytes) -> bool:
+    try:
+        parse_sbom(data)
+        return True
+    except Exception:  # noqa: BLE001 - detection must not crash intake
+        return False
+
+
+def _looks_like_image_tar(data: bytes) -> bool:
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as archive:
+            names = {m.name for m in archive.getmembers() if m.isfile()}
+    except (tarfile.TarError, OSError, EOFError):
+        return False
+    return "manifest.json" in names and any(n.endswith(".json") and "config" in n for n in names)
 
 
 def _artifacts_root() -> Path:

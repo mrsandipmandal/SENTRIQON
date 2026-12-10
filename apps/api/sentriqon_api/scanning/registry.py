@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from sentriqon_api.scanning.adapters.api_inventory import ApiInventoryAdapter
 from sentriqon_api.scanning.adapters.availability import AvailabilityAdapter
+from sentriqon_api.scanning.adapters.checkov_scan import CheckovAdapter
 from sentriqon_api.scanning.adapters.desktop_static import DesktopStaticAdapter
 from sentriqon_api.scanning.adapters.mobile_static import MobileStaticAdapter
 from sentriqon_api.scanning.adapters.mock_lab import MockLabAdapter
@@ -11,7 +12,10 @@ from sentriqon_api.scanning.adapters.network_inventory import NetworkInventoryAd
 from sentriqon_api.scanning.adapters.nmap_scan import NmapAdapter
 from sentriqon_api.scanning.adapters.nuclei import NucleiAdapter
 from sentriqon_api.scanning.adapters.schemathesis import SchemathesisAdapter
+from sentriqon_api.scanning.adapters.semgrep_scan import SemgrepAdapter
+from sentriqon_api.scanning.adapters.supply_chain_static import SupplyChainStaticAdapter
 from sentriqon_api.scanning.adapters.tls import TlsAdapter
+from sentriqon_api.scanning.adapters.trivy_scan import TrivyAdapter
 from sentriqon_api.scanning.adapters.websocket import WebSocketAdapter
 from sentriqon_api.scanning.adapters.zap import ZapAdapter
 from sentriqon_api.scanning.contracts import ScannerAdapter
@@ -31,6 +35,10 @@ _ADAPTERS: dict[str, ScannerAdapter] = {
         NetworkInventoryAdapter(),
         NmapAdapter(),
         AvailabilityAdapter(),
+        SupplyChainStaticAdapter(),
+        TrivyAdapter(),
+        CheckovAdapter(),
+        SemgrepAdapter(),
     )
 }
 
@@ -46,6 +54,8 @@ DEFAULT_DESKTOP_ADAPTERS: tuple[str, ...] = ("desktop-static",)
 # binary. Availability load runs only on the availability_controlled profile.
 DEFAULT_NETWORK_ADAPTERS: tuple[str, ...] = ("network-inventory", "nmap")
 DEFAULT_AVAILABILITY_ADAPTERS: tuple[str, ...] = ("availability",)
+# Supply chain: offline static analysis by default; external tools need binaries.
+DEFAULT_SUPPLY_CHAIN_ADAPTERS: tuple[str, ...] = ("supply-chain-static",)
 
 
 class UnknownAdapter(KeyError):

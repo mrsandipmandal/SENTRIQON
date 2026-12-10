@@ -34,6 +34,7 @@ from sentriqon_api.scanning.registry import (
     DEFAULT_DESKTOP_ADAPTERS,
     DEFAULT_MOBILE_ADAPTERS,
     DEFAULT_NETWORK_ADAPTERS,
+    DEFAULT_SUPPLY_CHAIN_ADAPTERS,
     DEFAULT_WEB_ADAPTERS,
     get_adapter,
 )
@@ -115,6 +116,8 @@ def _artifact_path(artifact: Artifact) -> Path:
 
 _MOBILE_KINDS = frozenset({"apk", "ipa"})
 _DESKTOP_KINDS = frozenset({"exe", "dll", "msi", "msix", "appx", "dmg", "pkg", "macho", "macapp"})
+_SUPPLY_CHAIN_ADAPTERS = frozenset({"supply-chain-static", "trivy", "checkov", "semgrep"})
+_SUPPLY_CHAIN_KINDS = frozenset({"source", "sbom", "image"})
 
 
 def _needs_artifacts(plan: ScanPlan) -> bool:
@@ -127,6 +130,7 @@ def _needs_artifacts(plan: ScanPlan) -> bool:
         plan.profile == "artifact_static"
         or "mobile-static" in (plan.adapter_ids or [])
         or "desktop-static" in (plan.adapter_ids or [])
+        or bool(_SUPPLY_CHAIN_ADAPTERS & set(plan.adapter_ids or []))
     )
 
 
@@ -226,7 +230,9 @@ def run_scan(
         selected = tuple(plan.adapter_ids)
     elif _needs_artifacts(plan):
         kinds = {artifact.kind for artifact in job.artifacts}
-        if kinds & _DESKTOP_KINDS and not kinds & _MOBILE_KINDS:
+        if kinds & _SUPPLY_CHAIN_KINDS:
+            selected = DEFAULT_SUPPLY_CHAIN_ADAPTERS
+        elif kinds & _DESKTOP_KINDS and not kinds & _MOBILE_KINDS:
             selected = DEFAULT_DESKTOP_ADAPTERS
         elif kinds & _MOBILE_KINDS and not kinds & _DESKTOP_KINDS:
             selected = DEFAULT_MOBILE_ADAPTERS
@@ -234,6 +240,8 @@ def run_scan(
             selected = DEFAULT_MOBILE_ADAPTERS + DEFAULT_DESKTOP_ADAPTERS
         else:
             selected = DEFAULT_MOBILE_ADAPTERS
+    elif target.kind in {"cloud", "source"}:
+        selected = DEFAULT_SUPPLY_CHAIN_ADAPTERS
     elif plan.profile == "availability_controlled":
         selected = DEFAULT_AVAILABILITY_ADAPTERS
     elif plan.profile in {"passive", "safe_active", "authenticated"} and (
