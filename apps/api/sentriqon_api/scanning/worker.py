@@ -30,6 +30,7 @@ from sentriqon_api.scanning.egress import EgressGuard
 from sentriqon_api.scanning.normalizer import normalize
 from sentriqon_api.scanning.registry import (
     DEFAULT_API_ADAPTERS,
+    DEFAULT_DESKTOP_ADAPTERS,
     DEFAULT_MOBILE_ADAPTERS,
     DEFAULT_WEB_ADAPTERS,
     get_adapter,
@@ -108,13 +109,21 @@ def _artifact_path(artifact: Artifact) -> Path:
     return (Path(load_settings().artifacts_dir).resolve() / artifact.storage_path).resolve()
 
 
+_MOBILE_KINDS = frozenset({"apk", "ipa"})
+_DESKTOP_KINDS = frozenset({"exe", "dll", "msi", "msix", "appx", "dmg", "pkg", "macho", "macapp"})
+
+
 def _needs_artifacts(plan: ScanPlan) -> bool:
     """True when the plan asks for static artifact analysis.
 
     An artifact scan without an artifact has nothing to analyse, so the worker
-    refuses it exactly like a lapsed approval (§5.4, §5.5).
+    refuses it exactly like a lapsed approval (§5.4, §5.5, §5.6, §5.7).
     """
-    return plan.profile == "artifact_static" or "mobile-static" in (plan.adapter_ids or [])
+    return (
+        plan.profile == "artifact_static"
+        or "mobile-static" in (plan.adapter_ids or [])
+        or "desktop-static" in (plan.adapter_ids or [])
+    )
 
 
 def _revalidate(
@@ -196,7 +205,15 @@ def run_scan(
     elif plan.adapter_ids:
         selected = tuple(plan.adapter_ids)
     elif _needs_artifacts(plan):
-        selected = DEFAULT_MOBILE_ADAPTERS
+        kinds = {artifact.kind for artifact in job.artifacts}
+        if kinds & _DESKTOP_KINDS and not kinds & _MOBILE_KINDS:
+            selected = DEFAULT_DESKTOP_ADAPTERS
+        elif kinds & _MOBILE_KINDS and not kinds & _DESKTOP_KINDS:
+            selected = DEFAULT_MOBILE_ADAPTERS
+        elif kinds & _MOBILE_KINDS and kinds & _DESKTOP_KINDS:
+            selected = DEFAULT_MOBILE_ADAPTERS + DEFAULT_DESKTOP_ADAPTERS
+        else:
+            selected = DEFAULT_MOBILE_ADAPTERS
     elif plan.profile in {"passive", "safe_active", "authenticated"} and (
         job.inventory or job.ws_contract is not None
     ):

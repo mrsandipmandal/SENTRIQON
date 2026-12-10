@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from sentriqon_api.scanning.adapters.api_inventory import ApiInventoryAdapter
+from sentriqon_api.scanning.adapters.desktop_static import DesktopStaticAdapter
 from sentriqon_api.scanning.adapters.mobile_static import MobileStaticAdapter
 from sentriqon_api.scanning.adapters.mock_lab import MockLabAdapter
 from sentriqon_api.scanning.adapters.nuclei import NucleiAdapter
@@ -23,6 +24,7 @@ _ADAPTERS: dict[str, ScannerAdapter] = {
         SchemathesisAdapter(),
         WebSocketAdapter(),
         MobileStaticAdapter(),
+        DesktopStaticAdapter(),
     )
 }
 
@@ -32,6 +34,8 @@ DEFAULT_WEB_ADAPTERS: tuple[str, ...] = ("zap", "nuclei", "tls")
 DEFAULT_API_ADAPTERS: tuple[str, ...] = ("api-inventory", "schemathesis", "websocket")
 # Mobile artifacts: static analysis only in this phase (no device adapter).
 DEFAULT_MOBILE_ADAPTERS: tuple[str, ...] = ("mobile-static",)
+# Desktop artifacts: static PE/Mach-O/package analysis only (no VM runner yet).
+DEFAULT_DESKTOP_ADAPTERS: tuple[str, ...] = ("desktop-static",)
 
 
 class UnknownAdapter(KeyError):

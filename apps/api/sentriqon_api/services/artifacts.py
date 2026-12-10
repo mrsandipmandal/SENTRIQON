@@ -26,12 +26,33 @@ from sentriqon_api.scanning.artifacts.container import (
 )
 
 _SAFE_SEGMENT = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-_KIND_SUFFIX = {"apk": ".apk", "ipa": ".ipa"}
+_KIND_SUFFIX = {
+    "apk": ".apk",
+    "ipa": ".ipa",
+    "exe": ".exe",
+    "dll": ".dll",
+    "msi": ".msi",
+    "msix": ".msix",
+    "appx": ".appx",
+    "macho": ".macho",
+    "macapp": ".zip",
+    "dmg": ".dmg",
+    "pkg": ".pkg",
+}
 _MEDIA_TYPES = {
     "apk": "application/vnd.android.package-archive",
     "ipa": "application/octet-stream",
+    "exe": "application/vnd.microsoft.portable-executable",
+    "dll": "application/vnd.microsoft.portable-executable",
+    "msi": "application/x-msi",
+    "msix": "application/vnd.msix",
+    "appx": "application/vnd.ms-appx.archive",
+    "macho": "application/x-mach-binary",
+    "macapp": "application/zip",
+    "dmg": "application/octet-stream",
+    "pkg": "application/octet-stream",
 }
-#: Mobile artifacts only, for now. Other kinds arrive with their phase (§22).
+#: Mobile (Phase 4) and desktop (Phase 5) artifact kinds (§22).
 KNOWN_KINDS = frozenset(_KIND_SUFFIX)
 
 
@@ -41,19 +62,51 @@ class StoredArtifact:
     created: bool
 
 
-def detect_kind(names: list[str], declared: str | None) -> str:
-    """Classify by structure, not by filename or client-supplied type."""
+def detect_kind(names: list[str], declared: str | None, data: bytes = b"") -> str:
+    """Classify by structure, not by filename or client-supplied type.
+
+    ZIP-based kinds are decided from member names. Raw binary kinds (PE, MSI,
+    Mach-O) are decided from their magic bytes, because a bare EXE/DLL/MSI or
+    Mach-O file is not a container at all.
+    """
+    from sentriqon_api.scanning.artifacts.macho import parse_machobundle  # noqa: PLC0415
+    from sentriqon_api.scanning.artifacts.msi import looks_like_msi
+    from sentriqon_api.scanning.artifacts.pe import looks_like_pe
+
     has_manifest = "AndroidManifest.xml" in names
     has_apple_bundle = any(
         name.startswith("Payload/") and ".app/Info.plist" in name for name in names
+    )
+    has_appx_manifest = "AppxManifest.xml" in names
+    has_mac_bundle = any(name.endswith(".app/Contents/Info.plist") for name in names)
+    has_macho_member = any(
+        name.endswith(".app/Contents/MacOS/") or "/MacOS/" in name for name in names
     )
     if has_manifest:
         return "apk"
     if has_apple_bundle:
         return "ipa"
+    if has_mac_bundle and has_macho_member:
+        return "macapp"
+    if has_mac_bundle:
+        return "macapp"
+    if has_appx_manifest:
+        # Declared kind may refine MSIX vs APPX (same container); default msix.
+        return declared if declared in {"msix", "appx"} else "msix"
+    if looks_like_pe(data):
+        return declared if declared in {"exe", "dll"} else "exe"
+    if looks_like_msi(data):
+        return "msi"
+    if data[:4] in (b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"):
+        try:
+            parse_machobundle(data)
+        except Exception:  # noqa: BLE001 - detection must not crash intake
+            return "macho"
+        return "macho"
     raise PolicyViolation(
         "unsupported_artifact",
-        "package is neither an APK (AndroidManifest.xml) nor an IPA (Payload/*.app/Info.plist)",
+        "package is not a supported APK, IPA, EXE/DLL, MSI, MSIX/APPX, "
+        "macOS app bundle or Mach-O binary",
         status_code=415,
     )
 
@@ -103,14 +156,15 @@ def ingest_artifact(
             f"artifact exceeds {settings.max_artifact_bytes} bytes",
             status_code=413,
         )
-    if not looks_like_zip(data):
-        raise PolicyViolation(
-            "unsupported_artifact", "artifact is not a ZIP-based package", status_code=415
-        )
-
+    is_zip = looks_like_zip(data)
+    names: list[str] = []
+    if is_zip:
+        try:
+            names = inspect_container(data)
+        except ArtifactError as exc:
+            raise PolicyViolation(exc.code, exc.detail, status_code=422) from exc
     try:
-        names = inspect_container(data)
-        kind = detect_kind(names, declared_kind)
+        kind = detect_kind(names, declared_kind, data)
     except ArtifactError as exc:
         raise PolicyViolation(exc.code, exc.detail, status_code=422) from exc
 
