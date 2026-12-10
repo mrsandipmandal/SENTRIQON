@@ -1,0 +1,104 @@
+"""Request identity: API-key authentication and role checks.
+
+Phase 1 authenticates machine/MCP clients with tenant-scoped API keys. OIDC
+user login is a later increment (docs/adr/0003-phase1-auth-and-storage.md).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+
+from fastapi import Depends, HTTPException, Request, status
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from sentriqon_api.db.models import ApiCredential
+from sentriqon_api.errors import PolicyViolation
+from sentriqon_api.security.keys import parse_api_key, verify_api_key
+
+# Roles from spec §3.1.
+PLATFORM_OWNER = "platform_owner"
+TENANT_ADMIN = "tenant_admin"
+SECURITY_LEAD = "security_lead"
+SECURITY_ANALYST = "security_analyst"
+DEVELOPER = "developer"
+CLIENT_VIEWER = "client_viewer"
+AUDITOR = "auditor"
+
+ALL_ROLES = frozenset(
+    {
+        PLATFORM_OWNER,
+        TENANT_ADMIN,
+        SECURITY_LEAD,
+        SECURITY_ANALYST,
+        DEVELOPER,
+        CLIENT_VIEWER,
+        AUDITOR,
+    }
+)
+
+
+@dataclass(frozen=True)
+class Principal:
+    """Authenticated caller, always bound to exactly one tenant."""
+
+    tenant_id: str
+    user_id: str | None
+    role: str
+    credential_id: str
+
+    @property
+    def actor(self) -> str:
+        return self.user_id or self.credential_id
+
+
+def get_session(request: Request) -> Iterator[Session]:
+    """Yield a request-scoped database session from the app's factory."""
+    factory = request.app.state.session_factory
+    session: Session = factory()
+    try:
+        yield session
+    finally:
+        session.close()
+
+
+def get_principal(request: Request, session: Session = Depends(get_session)) -> Principal:
+    """Resolve the API key in ``X-API-Key`` to a tenant-scoped principal."""
+    presented = request.headers.get("X-API-Key")
+    if not presented:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="missing API key",
+            headers={"WWW-Authenticate": "ApiKey"},
+        )
+    parsed = parse_api_key(presented)
+    if parsed is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid API key")
+    lookup, _ = parsed
+    credential = session.scalar(select(ApiCredential).where(ApiCredential.lookup_id == lookup))
+    if credential is None or credential.revoked_at is not None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid API key")
+    if not verify_api_key(presented, credential.salt_hex, credential.key_hash_hex):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid API key")
+    return Principal(
+        tenant_id=credential.tenant_id,
+        user_id=credential.user_id,
+        role=credential.role,
+        credential_id=credential.id,
+    )
+
+
+def require_roles(*roles: str) -> Callable[..., Principal]:
+    """Dependency factory enforcing that the caller has one of ``roles``."""
+
+    def dependency(principal: Principal = Depends(get_principal)) -> Principal:
+        if principal.role not in roles:
+            raise PolicyViolation(
+                "insufficient_role",
+                f"requires one of: {', '.join(sorted(roles))}",
+                status_code=403,
+            )
+        return principal
+
+    return dependency

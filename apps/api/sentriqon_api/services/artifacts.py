@@ -1,0 +1,182 @@
+"""Artifact intake and retrieval (spec §5.4, §5.5, §12.2).
+
+The control plane accepts a package, validates its container shape, stores the
+bytes unchanged and records the hash. It never parses the manifest and never
+executes anything: analysis belongs to a worker adapter.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from sentriqon_api.config import load_settings
+from sentriqon_api.db.models import Artifact
+from sentriqon_api.errors import NotFound, PolicyViolation
+from sentriqon_api.scanning.artifacts.container import (
+    ArtifactError,
+    inspect_container,
+    looks_like_zip,
+)
+
+_SAFE_SEGMENT = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_KIND_SUFFIX = {"apk": ".apk", "ipa": ".ipa"}
+_MEDIA_TYPES = {
+    "apk": "application/vnd.android.package-archive",
+    "ipa": "application/octet-stream",
+}
+#: Mobile artifacts only, for now. Other kinds arrive with their phase (§22).
+KNOWN_KINDS = frozenset(_KIND_SUFFIX)
+
+
+@dataclass(frozen=True)
+class StoredArtifact:
+    artifact: Artifact
+    created: bool
+
+
+def detect_kind(names: list[str], declared: str | None) -> str:
+    """Classify by structure, not by filename or client-supplied type."""
+    has_manifest = "AndroidManifest.xml" in names
+    has_apple_bundle = any(
+        name.startswith("Payload/") and ".app/Info.plist" in name for name in names
+    )
+    if has_manifest:
+        return "apk"
+    if has_apple_bundle:
+        return "ipa"
+    raise PolicyViolation(
+        "unsupported_artifact",
+        "package is neither an APK (AndroidManifest.xml) nor an IPA (Payload/*.app/Info.plist)",
+        status_code=415,
+    )
+
+
+def _artifacts_root() -> Path:
+    return Path(load_settings().artifacts_dir).resolve()
+
+
+def _tenant_dir(root: Path, tenant_id: str) -> Path:
+    if not _SAFE_SEGMENT.match(tenant_id):
+        raise PolicyViolation("invalid_tenant", "tenant id is not path-safe", status_code=400)
+    directory = root / tenant_id
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+def _write_atomically(path: Path, data: bytes) -> None:
+    temporary = path.with_name(path.name + ".part")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary.exists():
+            temporary.unlink(missing_ok=True)
+
+
+def ingest_artifact(
+    session: Session,
+    *,
+    tenant_id: str,
+    filename: str,
+    data: bytes,
+    target_id: str | None = None,
+    declared_kind: str | None = None,
+) -> StoredArtifact:
+    """Store an uploaded package for ``tenant_id``; idempotent per content hash."""
+    settings = load_settings()
+    if not data:
+        raise PolicyViolation("empty_artifact", "artifact is empty", status_code=400)
+    if len(data) > settings.max_artifact_bytes:
+        raise PolicyViolation(
+            "artifact_too_large",
+            f"artifact exceeds {settings.max_artifact_bytes} bytes",
+            status_code=413,
+        )
+    if not looks_like_zip(data):
+        raise PolicyViolation(
+            "unsupported_artifact", "artifact is not a ZIP-based package", status_code=415
+        )
+
+    try:
+        names = inspect_container(data)
+        kind = detect_kind(names, declared_kind)
+    except ArtifactError as exc:
+        raise PolicyViolation(exc.code, exc.detail, status_code=422) from exc
+
+    if declared_kind is not None and declared_kind != kind:
+        raise PolicyViolation(
+            "artifact_kind_mismatch",
+            f"declared kind {declared_kind!r} does not match package shape {kind!r}",
+            status_code=422,
+        )
+
+    digest = hashlib.sha256(data).hexdigest()
+    existing = session.scalar(
+        select(Artifact).where(Artifact.tenant_id == tenant_id, Artifact.sha256 == digest)
+    )
+    if existing is not None:
+        return StoredArtifact(existing, created=False)
+
+    root = _artifacts_root()
+    directory = _tenant_dir(root, tenant_id)
+    path = directory / f"{digest}{_KIND_SUFFIX[kind]}"
+    if not path.exists():
+        _write_atomically(path, data)
+
+    artifact = Artifact(
+        tenant_id=tenant_id,
+        target_id=target_id,
+        filename=Path(filename).name[:255] or f"artifact{_KIND_SUFFIX[kind]}",
+        kind=kind,
+        media_type=_MEDIA_TYPES[kind],
+        sha256=digest,
+        size_bytes=len(data),
+        storage_path=str(path.relative_to(root)),
+        status="stored",
+    )
+    session.add(artifact)
+    session.flush()
+    return StoredArtifact(artifact, created=True)
+
+
+def get_artifact(session: Session, *, tenant_id: str, artifact_id: str) -> Artifact:
+    artifact = session.scalar(
+        select(Artifact).where(
+            Artifact.id == artifact_id, Artifact.tenant_id == tenant_id
+        )
+    )
+    if artifact is None:
+        raise NotFound("artifact not found")
+    return artifact
+
+
+def list_artifacts(session: Session, *, tenant_id: str) -> list[Artifact]:
+    return list(
+        session.scalars(
+            select(Artifact)
+            .where(Artifact.tenant_id == tenant_id)
+            .order_by(Artifact.created_at.desc())
+        )
+    )
+
+
+def read_artifact(artifact: Artifact) -> bytes:
+    """Load stored bytes. Rejects a path that escapes the artifact root."""
+    root = _artifacts_root()
+    path = (root / artifact.storage_path).resolve()
+    if root not in path.parents:
+        raise PolicyViolation("invalid_storage_path", "artifact path escapes its root")
+    if not path.is_file():
+        raise NotFound("artifact bytes are no longer present")
+    return path.read_bytes()

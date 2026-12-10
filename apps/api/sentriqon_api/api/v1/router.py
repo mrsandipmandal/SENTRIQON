@@ -1,0 +1,489 @@
+"""REST surface (spec §13)."""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, Query, Response
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from sentriqon_api.api.v1 import schemas
+from sentriqon_api.auth import (
+    AUDITOR,
+    CLIENT_VIEWER,
+    PLATFORM_OWNER,
+    SECURITY_ANALYST,
+    SECURITY_LEAD,
+    TENANT_ADMIN,
+    Principal,
+    get_session,
+    require_roles,
+)
+from sentriqon_api.db.models import AuditEvent, Finding, FindingEvidence, Report
+from sentriqon_api.errors import NotFound
+from sentriqon_api.scanning import reports as reports_service
+from sentriqon_api.services import approvals, audit, inventory, scopes, targets
+
+router = APIRouter(prefix="/api/v1", tags=["v1"])
+
+_WRITE_ROLES = (SECURITY_ANALYST, SECURITY_LEAD, TENANT_ADMIN)
+_ADMIN_ROLES = (TENANT_ADMIN, SECURITY_LEAD)
+
+# Module-level dependencies: FastAPI reuses these callables and ruff's B008
+# (function call in a default) does not apply.
+_write_access = require_roles(*_WRITE_ROLES)
+_admin_access = require_roles(*_ADMIN_ROLES)
+_approve_access = require_roles(SECURITY_LEAD)
+_audit_access = require_roles(AUDITOR, TENANT_ADMIN, PLATFORM_OWNER)
+_read_access = require_roles(SECURITY_ANALYST, SECURITY_LEAD, TENANT_ADMIN, AUDITOR, CLIENT_VIEWER)
+
+
+@router.post("/targets", response_model=schemas.TargetOut, status_code=201)
+def register_target(
+    body: schemas.TargetCreate,
+    principal: Principal = Depends(_write_access),
+    session: Session = Depends(get_session),
+) -> schemas.TargetOut:
+    target = targets.register_target(
+        session, tenant_id=principal.tenant_id, kind=body.kind, value=body.value
+    )
+    audit.record(
+        session,
+        tenant_id=principal.tenant_id,
+        actor=principal.actor,
+        action="target.register",
+        object_type="target",
+        object_id=target.id,
+    )
+    session.commit()
+    return schemas.TargetOut.model_validate(target)
+
+
+@router.get("/targets", response_model=list[schemas.TargetOut])
+def list_targets(
+    principal: Principal = Depends(_write_access),
+    session: Session = Depends(get_session),
+) -> list[schemas.TargetOut]:
+    return [
+        schemas.TargetOut.model_validate(t)
+        for t in targets.list_targets(session, tenant_id=principal.tenant_id)
+    ]
+
+
+@router.post("/targets/{target_id}/verify", response_model=schemas.TargetOut)
+def verify_target(
+    target_id: str,
+    body: schemas.VerifyRequest,
+    principal: Principal = Depends(_write_access),
+    session: Session = Depends(get_session),
+) -> schemas.TargetOut:
+    target = targets.verify_target(
+        session,
+        tenant_id=principal.tenant_id,
+        target_id=target_id,
+        observed_token=body.observed_token,
+    )
+    audit.record(
+        session,
+        tenant_id=principal.tenant_id,
+        actor=principal.actor,
+        action="target.verify",
+        object_type="target",
+        object_id=target.id,
+    )
+    session.commit()
+    return schemas.TargetOut.model_validate(target)
+
+
+@router.post("/scopes", response_model=schemas.ScopeOut, status_code=201)
+def create_scope(
+    body: schemas.ScopeCreate,
+    principal: Principal = Depends(_admin_access),
+    session: Session = Depends(get_session),
+) -> schemas.ScopeOut:
+    scope = scopes.create_scope(
+        session,
+        tenant_id=principal.tenant_id,
+        target_id=body.target_id,
+        hosts=body.hosts,
+        url_prefixes=body.url_prefixes,
+        ports=body.ports,
+        environment=body.environment,
+        exclusions=body.exclusions,
+        allowed_test_categories=body.allowed_test_categories,
+        max_requests_per_second=body.max_requests_per_second,
+        max_concurrency=body.max_concurrency,
+        max_duration_seconds=body.max_duration_seconds,
+        approver_id=principal.actor,
+        expires_at=body.expires_at,
+        allow_private=body.allow_private,
+    )
+    audit.record(
+        session,
+        tenant_id=principal.tenant_id,
+        actor=principal.actor,
+        action="scope.create",
+        object_type="scope",
+        object_id=scope.id,
+        detail={
+            "hosts": scope.hosts,
+            "environment": scope.environment,
+            "allow_private": scope.allow_private,
+        },
+    )
+    session.commit()
+    return schemas.ScopeOut.model_validate(scope)
+
+
+@router.post("/authorizations", response_model=schemas.AuthorizationOut, status_code=201)
+def attach_authorization(
+    body: schemas.AuthorizationCreate,
+    principal: Principal = Depends(_admin_access),
+    session: Session = Depends(get_session),
+) -> schemas.AuthorizationOut:
+    record = scopes.attach_authorization(
+        session,
+        tenant_id=principal.tenant_id,
+        target_id=body.target_id,
+        evidence_ref=body.evidence_ref,
+        expires_at=body.expires_at,
+    )
+    audit.record(
+        session,
+        tenant_id=principal.tenant_id,
+        actor=principal.actor,
+        action="authorization.attach",
+        object_type="authorization",
+        object_id=record.id,
+    )
+    session.commit()
+    return schemas.AuthorizationOut.model_validate(record)
+
+
+@router.post("/scan-plans", response_model=schemas.PlanOut, status_code=201)
+def create_plan(
+    body: schemas.PlanCreate,
+    principal: Principal = Depends(_write_access),
+    session: Session = Depends(get_session),
+) -> schemas.PlanOut:
+    plan = approvals.create_plan(
+        session,
+        tenant_id=principal.tenant_id,
+        target_id=body.target_id,
+        scope_id=body.scope_id,
+        profile=body.profile,
+        environment=body.environment,
+        adapter_ids=body.adapter_ids,
+        auth_profile_id=body.auth_profile_id,
+    )
+    audit.record(
+        session,
+        tenant_id=principal.tenant_id,
+        actor=principal.actor,
+        action="plan.create",
+        object_type="scan_plan",
+        object_id=plan.id,
+    )
+    session.commit()
+    return schemas.PlanOut.model_validate(plan)
+
+
+@router.post("/scan-plans/{plan_id}/approve", response_model=schemas.ApprovalOut, status_code=201)
+def approve_plan(
+    plan_id: str,
+    body: schemas.ApproveRequest,
+    principal: Principal = Depends(_approve_access),
+    session: Session = Depends(get_session),
+) -> schemas.ApprovalOut:
+    approval = approvals.approve_plan(
+        session,
+        tenant_id=principal.tenant_id,
+        plan_id=plan_id,
+        approver_id=principal.actor,
+        expires_at=body.expires_at,
+    )
+    audit.record(
+        session,
+        tenant_id=principal.tenant_id,
+        actor=principal.actor,
+        action="plan.approve",
+        object_type="approval",
+        object_id=approval.id,
+    )
+    session.commit()
+    return schemas.ApprovalOut.model_validate(approval)
+
+
+@router.post("/scans", response_model=schemas.ScanOut)
+def start_scan(
+    body: schemas.ScanStartIn,
+    response: Response,
+    principal: Principal = Depends(_write_access),
+    session: Session = Depends(get_session),
+) -> schemas.ScanOut:
+    from sentriqon_api.services import scans as scans_service
+
+    scan, created = scans_service.start_scan(
+        session,
+        tenant_id=principal.tenant_id,
+        plan_id=body.plan_id,
+        approval_id=body.approval_id,
+        idempotency_key=body.idempotency_key,
+        actor=principal.actor,
+    )
+    session.commit()
+    response.status_code = 201 if created else 200
+    return schemas.ScanOut.model_validate(scan)
+
+
+@router.get("/scans/{scan_id}", response_model=schemas.ScanOut)
+def get_scan(
+    scan_id: str,
+    principal: Principal = Depends(_write_access),
+    session: Session = Depends(get_session),
+) -> schemas.ScanOut:
+    from sentriqon_api.services import scans as scans_service
+
+    scan = scans_service.get_scan(session, tenant_id=principal.tenant_id, scan_id=scan_id)
+    return schemas.ScanOut.model_validate(scan)
+
+
+@router.post("/scans/{scan_id}/cancel", response_model=schemas.ScanOut)
+def cancel_scan(
+    scan_id: str,
+    principal: Principal = Depends(_write_access),
+    session: Session = Depends(get_session),
+) -> schemas.ScanOut:
+    from sentriqon_api.services import scans as scans_service
+
+    scan = scans_service.cancel_scan(
+        session, tenant_id=principal.tenant_id, scan_id=scan_id, actor=principal.actor
+    )
+    session.commit()
+    return schemas.ScanOut.model_validate(scan)
+
+
+@router.get("/audit-events", response_model=list[schemas.AuditOut])
+def list_audit_events(
+    principal: Principal = Depends(_audit_access),
+    session: Session = Depends(get_session),
+) -> list[schemas.AuditOut]:
+    events = session.scalars(
+        select(AuditEvent)
+        .where(AuditEvent.tenant_id == principal.tenant_id)
+        .order_by(AuditEvent.created_at.desc())
+        .limit(200)
+    )
+    return [schemas.AuditOut.model_validate(event) for event in events]
+
+
+@router.get("/findings", response_model=list[schemas.FindingOut])
+def list_findings(
+    scan_id: str | None = Query(default=None),
+    severity: str | None = Query(default=None),
+    principal: Principal = Depends(_read_access),
+    session: Session = Depends(get_session),
+) -> list[schemas.FindingOut]:
+    stmt = select(Finding).where(Finding.tenant_id == principal.tenant_id)
+    if scan_id:
+        stmt = stmt.where(Finding.scan_id == scan_id)
+    if severity:
+        stmt = stmt.where(Finding.severity == severity)
+    stmt = stmt.order_by(Finding.first_seen.desc()).limit(500)
+    return [schemas.FindingOut.model_validate(f) for f in session.scalars(stmt)]
+
+
+@router.get("/findings/{finding_id}", response_model=schemas.FindingDetailOut)
+def get_finding(
+    finding_id: str,
+    principal: Principal = Depends(_read_access),
+    session: Session = Depends(get_session),
+) -> schemas.FindingDetailOut:
+    finding = session.scalar(
+        select(Finding).where(Finding.id == finding_id, Finding.tenant_id == principal.tenant_id)
+    )
+    if finding is None:
+        raise NotFound("finding not found")
+    evidence = session.scalars(
+        select(FindingEvidence).where(
+            FindingEvidence.finding_id == finding.id,
+            FindingEvidence.tenant_id == principal.tenant_id,
+        )
+    )
+    detail = schemas.FindingDetailOut.model_validate(finding)
+    detail.evidence = [schemas.EvidenceOut.model_validate(item) for item in evidence]
+    return detail
+
+
+@router.post("/reports", response_model=schemas.ReportOut, status_code=201)
+def create_report(
+    body: schemas.ReportCreate,
+    principal: Principal = Depends(_write_access),
+    session: Session = Depends(get_session),
+) -> schemas.ReportOut:
+    report = reports_service.generate_report(
+        session,
+        tenant_id=principal.tenant_id,
+        scan_id=body.scan_id,
+        report_format=body.format,
+    )
+    audit.record(
+        session,
+        tenant_id=principal.tenant_id,
+        actor=principal.actor,
+        action="report.generate",
+        object_type="report",
+        object_id=report.id,
+        detail={"scan_id": body.scan_id, "format": body.format},
+    )
+    session.commit()
+    return schemas.ReportOut.model_validate(report)
+
+
+@router.get("/reports/{report_id}")
+def get_report(
+    report_id: str,
+    principal: Principal = Depends(_read_access),
+    session: Session = Depends(get_session),
+) -> Response:
+    report = session.scalar(
+        select(Report).where(Report.id == report_id, Report.tenant_id == principal.tenant_id)
+    )
+    if report is None:
+        raise NotFound("report not found")
+    media_type = "application/json" if report.format == "json" else "text/html"
+    return Response(
+        content=report.content,
+        media_type=media_type,
+        headers={"Content-Disposition": f'inline; filename="{report.id}.{report.format}"'},
+    )
+
+
+@router.get("/adapters", response_model=list[str])
+def list_adapters(
+    _: Principal = Depends(_read_access),
+) -> list[str]:
+    from sentriqon_api.scanning.registry import list_adapters as _list
+
+    return [adapter.plugin_id for adapter in _list()]
+
+
+# --- Phase 3: API / WebSocket inventory ------------------------------------ #
+
+
+@router.post("/inventory", response_model=schemas.InventoryIngestOut, status_code=201)
+def ingest_inventory(
+    body: schemas.InventoryIngest,
+    principal: Principal = Depends(_write_access),
+    session: Session = Depends(get_session),
+) -> schemas.InventoryIngestOut:
+    assets = inventory.ingest_document(
+        session,
+        tenant_id=principal.tenant_id,
+        target_id=body.target_id,
+        text=body.document,
+        kind=body.kind,
+        source_name=body.source_name,
+    )
+    audit.record(
+        session,
+        tenant_id=principal.tenant_id,
+        actor=principal.actor,
+        action="inventory.ingest",
+        object_type="target",
+        object_id=body.target_id,
+        detail={"kind": assets[0].kind if assets else body.kind, "operations": len(assets)},
+    )
+    session.commit()
+    return schemas.InventoryIngestOut(
+        kind=assets[0].kind if assets else (body.kind or ""),
+        operations=len(assets),
+        assets=[schemas.AssetOut.model_validate(asset) for asset in assets],
+    )
+
+
+@router.post("/ws-contracts", response_model=schemas.WsContractOut, status_code=201)
+def store_ws_contract(
+    body: schemas.WsContractCreate,
+    principal: Principal = Depends(_write_access),
+    session: Session = Depends(get_session),
+) -> schemas.WsContractOut:
+    asset = inventory.store_ws_contract(
+        session,
+        tenant_id=principal.tenant_id,
+        target_id=body.target_id,
+        contract=body.contract,
+        source_name=body.source_name,
+    )
+    audit.record(
+        session,
+        tenant_id=principal.tenant_id,
+        actor=principal.actor,
+        action="ws_contract.store",
+        object_type="target",
+        object_id=body.target_id,
+        detail={"url": asset.name},
+    )
+    session.commit()
+    return schemas.WsContractOut.model_validate(asset)
+
+
+@router.get("/targets/{target_id}/assets", response_model=list[schemas.AssetOut])
+def list_target_assets(
+    target_id: str,
+    kind: str | None = Query(default=None),
+    principal: Principal = Depends(_read_access),
+    session: Session = Depends(get_session),
+) -> list[schemas.AssetOut]:
+    assets = inventory.list_assets(
+        session, tenant_id=principal.tenant_id, target_id=target_id, kind=kind
+    )
+    return [schemas.AssetOut.model_validate(asset) for asset in assets]
+
+
+@router.post("/auth-profiles", response_model=schemas.AuthProfileOut, status_code=201)
+def create_auth_profile(
+    body: schemas.AuthProfileCreate,
+    principal: Principal = Depends(_admin_access),
+    session: Session = Depends(get_session),
+) -> schemas.AuthProfileOut:
+    profile = inventory.create_auth_profile(
+        session,
+        tenant_id=principal.tenant_id,
+        target_id=body.target_id,
+        name=body.name,
+        secret_ref=body.secret_ref,
+        header_name=body.header_name,
+    )
+    audit.record(
+        session,
+        tenant_id=principal.tenant_id,
+        actor=principal.actor,
+        action="auth_profile.create",
+        object_type="auth_profile",
+        object_id=profile.id,
+        detail={"name": profile.name, "secret_ref": profile.secret_ref},
+    )
+    session.commit()
+    return schemas.AuthProfileOut.model_validate(profile)
+
+
+@router.get("/plugins", response_model=list[schemas.PluginOut])
+def list_plugins(
+    _: Principal = Depends(_read_access),
+) -> list[schemas.PluginOut]:
+    from sentriqon_api.scanning.registry import list_adapters
+
+    plugins: list[schemas.PluginOut] = []
+    for adapter in list_adapters():
+        health = adapter.health()
+        plugins.append(
+            schemas.PluginOut(
+                plugin_id=health.plugin_id,
+                name=adapter.name,
+                version=health.version,
+                available=health.available,
+                detail=health.detail,
+                capabilities=list(adapter.capabilities),
+            )
+        )
+    return plugins

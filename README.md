@@ -1,0 +1,140 @@
+# Sentriqon
+
+**Universal Security Intelligence & Testing Platform**
+*One Platform. Every Attack Surface. Verified Security.*
+
+> **Status: Phase 3 — API & WebSocket (contract-driven).** The enforcement core
+> and the Phase 2 scanning pipeline are in place, and Phase 3 adds API inventory
+> from customer-supplied contracts, schema-based test plumbing and a WebSocket
+> message-contract tester. Nothing here scans the Internet: only `mock-lab`,
+> `api-inventory` and the contract-driven WebSocket checks actually execute, and
+> every network check is bound by the approved scope. ZAP, Nuclei, testssl.sh and
+> Schemathesis are implemented but no such binary is installed, so they report
+> unavailable. Do not use this to assess real systems yet.
+
+## Read this first
+
+The authoritative document is
+[`SENTRIQON_Master_Technical_Specification.md`](./SENTRIQON_Master_Technical_Specification.md)
+(also exported as `.docx`). Agent/contributor guidance is in
+[`AGENTS.md`](./AGENTS.md).
+
+## What exists
+
+| Area | State |
+|---|---|
+| Specification | ✅ v1.0 proposed baseline |
+| Repo skeleton (§21) | ✅ |
+| CI: lint, typecheck, tests, secret scan | ✅ |
+| ADRs | ✅ 0001–0005 |
+| Threat model | 🟡 Initial STRIDE/abuse cases |
+| Data model (Phases 1–3 tables) | ✅ |
+| API-key auth + RBAC | ✅ (OIDC deferred, ADR-0003) |
+| Targets, scopes, authorizations | ✅ |
+| Plans, approvals, scan-start gate | ✅ |
+| Audit trail | ✅ |
+| Worker process + adapter contract | ✅ (separate process, ADR-0004) |
+| Egress guard (scope, SSRF, metadata, ws/wss) | ✅ in-process (proxy/firewall still required) |
+| Lab adapter, findings, redacted evidence, JSON/HTML reports | ✅ |
+| ZAP / Nuclei / testssl.sh adapters | 🟡 implemented, not run (no binaries here) |
+| API inventory (OpenAPI JSON, GraphQL SDL, protobuf) | ✅ |
+| Schemathesis adapter | 🟡 implemented, not run (no binary here) |
+| WebSocket contract tester (RFC 6455) | ✅ against lab fixture server |
+| Auth profiles (secret-manager references) | ✅ gate; no secret resolver yet |
+| MCP transport, dashboard | ⬜ later |
+| Container sandbox for workers | ⬜ required by §9.4, no runtime available here |
+
+## Safety model
+
+Four rules are enforced in code, not in prose:
+
+1. **The gate.** `POST /api/v1/scans` creates a scan only when the plan is
+   approved, the target ownership is verified, the scope is active/unexpired and
+   belongs to the target, the approval matches and is unexpired, and an
+   engagement authorization is active. Otherwise a problem-details error is
+   returned and no scan row exists.
+2. **Revalidation at execution.** The worker re-checks all of the above before
+   running anything, plus the auth-profile requirement. Approval and
+   authorization can lapse while a scan waits in the queue; the worker then marks
+   the scan `cancelled` (`scan.refused`) instead of executing it.
+3. **Egress allowlist.** `EgressGuard` restricts workers to the approved hosts,
+   URL prefixes, ports and schemes (`http`, `https`, `ws`, `wss`), resolves DNS
+   immediately before use and checks every resolved address. Loopback,
+   link-local, multicast, reserved and metadata addresses (including
+   `169.254.169.254`, `fd00:ec2::254`, `metadata.google.internal`) are always
+   blocked. Private ranges require `allow_private` on a `lab`/`local` scope.
+4. **Contracts, not probing.** API and WebSocket coverage comes from documents
+   the customer supplies (`POST /api/v1/inventory`, `POST /api/v1/ws-contracts`).
+   Inventory findings only assert what the contract states, and the WebSocket
+   adapter refuses to run without a documented message workflow (§5.3).
+
+Nothing in the API process executes a scanner. Adapters run only in
+`scripts/run_worker.py`, receive an immutable `JobSpec` built from the approved
+scope plus the approved inventory, and are invoked with an argv list
+(`shell=False`).
+
+## Local development
+
+Requires Python ≥ 3.12 and [`uv`](https://docs.astral.sh/uv/).
+
+```bash
+uv sync
+uv run pytest
+uv run ruff check . && uv run ruff format --check .
+uv run mypy apps/api/sentriqon_api
+
+# bootstrap a tenant and print an API key once
+uv run python scripts/bootstrap.py --tenant Acme --slug acme \
+  --email admin@acme.test --name "Acme Admin" --role security_lead
+
+# start the API (module is not installed; --app-dir is required)
+uv run uvicorn --app-dir apps/api sentriqon_api.main:app --reload
+
+# execute queued scans in a separate process
+uv run python scripts/run_worker.py --once
+uv run python scripts/run_worker.py --tenant-id ten_x --scan-id scn_y
+```
+
+Storage defaults to SQLite at `./sentriqon.db`; set
+`SENTRIQON_DATABASE_URL=postgresql+psycopg://…` for PostgreSQL. There is no
+Alembic migration yet — tables are created with `create_all` (ADR-0003).
+
+## API surface
+
+```
+POST /api/v1/targets                      register target
+POST /api/v1/targets/{id}/verify          complete ownership challenge
+GET  /api/v1/targets/{id}/assets          inventory operations for a target
+POST /api/v1/scopes                       create scope (tenant_admin/security_lead)
+POST /api/v1/authorizations               attach engagement authorization
+POST /api/v1/inventory                    ingest OpenAPI JSON / GraphQL SDL / .proto
+POST /api/v1/ws-contracts                 store a documented WebSocket workflow
+POST /api/v1/auth-profiles                register a secret reference (never plaintext)
+POST /api/v1/scan-plans                   propose a plan (+ adapter_ids, auth_profile_id)
+POST /api/v1/scan-plans/{id}/approve      approve (security_lead only)
+POST /api/v1/scans                        start approved scan (the gate)
+GET  /api/v1/scans/{id}                   status
+POST /api/v1/scans/{id}/cancel            cancel
+GET  /api/v1/findings?scan_id=&severity=  list normalised findings
+GET  /api/v1/findings/{id}                finding + redacted evidence
+POST /api/v1/reports                      generate json/html report
+GET  /api/v1/reports/{id}                 fetch report (includes coverage.test_plan)
+GET  /api/v1/adapters                     adapter ids known to this build
+GET  /api/v1/plugins                      adapter health, version and capabilities
+GET  /api/v1/audit-events                 audit history (auditor/admin)
+```
+
+All endpoints require `X-API-Key`. Roles come from spec §3.1.
+
+## Testing
+
+`uv run pytest` covers unit (keys, gate, egress, redaction, adapter argv and
+parsers, scope rules, OpenAPI/GraphQL/proto inventory, WebSocket contract and
+live handshake against a loopback fixture server), contract (MCP schemas) and
+integration (HTTP flow, roles, tenant isolation, worker → findings → report,
+revalidation refusal, inventory ingest → API scan → test plan). Tests use lab
+fixtures only; none contact a third-party target.
+
+## License
+
+Not yet decided (spec §25.1). Do not assume an open-source license is in force.

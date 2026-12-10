@@ -1,0 +1,49 @@
+"""Adapter registry. Adding a scanner means registering an adapter here."""
+
+from __future__ import annotations
+
+from sentriqon_api.scanning.adapters.api_inventory import ApiInventoryAdapter
+from sentriqon_api.scanning.adapters.mock_lab import MockLabAdapter
+from sentriqon_api.scanning.adapters.mobile_static import MobileStaticAdapter
+from sentriqon_api.scanning.adapters.nuclei import NucleiAdapter
+from sentriqon_api.scanning.adapters.schemathesis import SchemathesisAdapter
+from sentriqon_api.scanning.adapters.tls import TlsAdapter
+from sentriqon_api.scanning.adapters.websocket import WebSocketAdapter
+from sentriqon_api.scanning.adapters.zap import ZapAdapter
+from sentriqon_api.scanning.contracts import ScannerAdapter
+
+_ADAPTERS: dict[str, ScannerAdapter] = {
+    adapter.plugin_id: adapter
+    for adapter in (
+        MockLabAdapter(),
+        ZapAdapter(),
+        NucleiAdapter(),
+        TlsAdapter(),
+        ApiInventoryAdapter(),
+        SchemathesisAdapter(),
+        WebSocketAdapter(),
+        MobileStaticAdapter(),
+    )
+}
+
+# Default web profile set. "mock-lab" is lab-only and never a production default.
+DEFAULT_WEB_ADAPTERS: tuple[str, ...] = ("zap", "nuclei", "tls")
+# API profile: inventory analysis always runs; active schema testing needs the tool.
+DEFAULT_API_ADAPTERS: tuple[str, ...] = ("api-inventory", "schemathesis", "websocket")
+# Mobile artifacts: static analysis only in this phase (no device adapter).
+DEFAULT_MOBILE_ADAPTERS: tuple[str, ...] = ("mobile-static",)
+
+
+class UnknownAdapter(KeyError):
+    pass
+
+
+def get_adapter(plugin_id: str) -> ScannerAdapter:
+    try:
+        return _ADAPTERS[plugin_id]
+    except KeyError as exc:
+        raise UnknownAdapter(f"unknown adapter: {plugin_id}") from exc
+
+
+def list_adapters() -> list[ScannerAdapter]:
+    return list(_ADAPTERS.values())

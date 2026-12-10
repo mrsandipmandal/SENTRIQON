@@ -1,0 +1,116 @@
+"""ProjectDiscovery Nuclei adapter with bounded rate limits."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from sentriqon_api.scanning.contracts import (
+    AdapterHealth,
+    AdapterUnavailable,
+    JobSpec,
+    RawFinding,
+    ScannerAdapter,
+)
+from sentriqon_api.scanning.egress import EgressGuard
+
+
+class NucleiAdapter(ScannerAdapter):
+    plugin_id = "nuclei"
+    name = "ProjectDiscovery Nuclei"
+    version = "3.3.0"
+    asset_types = ("web", "api")
+    capabilities = ("passive_scan", "bounded_active_scan")
+
+    def _binary(self) -> str | None:
+        return shutil.which("nuclei")
+
+    def health(self) -> AdapterHealth:
+        binary = self._binary()
+        return AdapterHealth(
+            self.plugin_id, binary is not None, self.version, binary or "nuclei not found"
+        )
+
+    def validate_config(self, job: JobSpec) -> None:
+        if not job.url_prefixes and not job.hosts:
+            raise ValueError("Nuclei requires at least one in-scope URL or host")
+        if job.max_requests_per_second < 1:
+            raise ValueError("max_requests_per_second must be >= 1")
+
+    def prepare_job(self, job: JobSpec) -> dict[str, Any]:
+        target = job.url_prefixes[0] if job.url_prefixes else f"https://{job.hosts[0]}"
+        return {
+            "target_url": target,
+            "rate_limit": job.max_requests_per_second,
+            "concurrency": job.max_concurrency,
+            "timeout_seconds": job.max_duration_seconds,
+        }
+
+    def build_argv(self, job: JobSpec, output_path: str) -> list[str]:
+        binary = self._binary()
+        if binary is None:
+            raise AdapterUnavailable("nuclei is not installed in this worker image")
+        spec = self.prepare_job(job)
+        return [
+            binary,
+            "-u",
+            str(spec["target_url"]),
+            "-jsonl",
+            "-o",
+            output_path,
+            "-rate-limit",
+            str(spec["rate_limit"]),
+            "-concurrency",
+            str(spec["concurrency"]),
+            "-disable-update-check",
+        ]
+
+    def execute(self, job: JobSpec, guard: EgressGuard) -> list[RawFinding]:
+        guard.check_url(self.prepare_job(job)["target_url"])
+        with tempfile.TemporaryDirectory(prefix="nuclei-") as tmp:
+            output_path = str(Path(tmp) / "nuclei.jsonl")
+            argv = self.build_argv(job, output_path)
+            subprocess.run(  # noqa: S603
+                argv,
+                check=True,
+                shell=False,
+                timeout=job.max_duration_seconds,
+                capture_output=True,
+            )
+            report = Path(output_path)
+            text = report.read_text(encoding="utf-8") if report.exists() else ""
+        return parse_nuclei_jsonl(text)
+
+
+def parse_nuclei_jsonl(text: str) -> list[RawFinding]:
+    findings: list[RawFinding] = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        info = item.get("info", {})
+        classification = info.get("classification", {}) or {}
+        cwe = classification.get("cwe-id") or []
+        findings.append(
+            RawFinding(
+                title=str(info.get("name", "Nuclei finding")),
+                category=str(item.get("template-id", "nuclei")),
+                severity=str(info.get("severity", "info")).lower(),
+                confidence="high",
+                affected_location=str(item.get("matched-at", item.get("host", ""))),
+                description=str(info.get("description", "")),
+                cwe_ids=[str(c) for c in cwe],
+                standard_refs=["NUCLEI-TEMPLATE"],
+                evidence=str(item.get("matcher-name", "")),
+                raw={"template_id": item.get("template-id")},
+            )
+        )
+    return findings

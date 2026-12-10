@@ -1,0 +1,110 @@
+"""TLS configuration adapter (testssl.sh).
+
+Runs testssl.sh with a fixed argv and maps non-OK ``scanResult`` entries to
+findings. Unavailable unless testssl.sh is present in the worker image.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from sentriqon_api.scanning.contracts import (
+    AdapterHealth,
+    AdapterUnavailable,
+    JobSpec,
+    RawFinding,
+    ScannerAdapter,
+)
+from sentriqon_api.scanning.egress import EgressGuard
+
+_SEVERITY = {
+    "critical": "critical",
+    "high": "high",
+    "medium": "medium",
+    "low": "low",
+    "warn": "medium",
+}
+
+
+class TlsAdapter(ScannerAdapter):
+    plugin_id = "tls"
+    name = "testssl.sh"
+    version = "3.2"
+    asset_types = ("web", "api", "network")
+    capabilities = ("tls_configuration",)
+
+    def _binary(self) -> str | None:
+        return shutil.which("testssl.sh") or shutil.which("testssl")
+
+    def health(self) -> AdapterHealth:
+        binary = self._binary()
+        return AdapterHealth(
+            self.plugin_id, binary is not None, self.version, binary or "testssl.sh not found"
+        )
+
+    def validate_config(self, job: JobSpec) -> None:
+        if not job.hosts and not job.url_prefixes:
+            raise ValueError("TLS checks require an in-scope host")
+
+    def prepare_job(self, job: JobSpec) -> dict[str, Any]:
+        host = job.hosts[0] if job.hosts else job.url_prefixes[0]
+        port = job.ports[0] if job.ports else 443
+        return {"target": f"{host}:{port}"}
+
+    def build_argv(self, job: JobSpec, report_path: str) -> list[str]:
+        binary = self._binary()
+        if binary is None:
+            raise AdapterUnavailable("testssl.sh is not installed in this worker image")
+        return [
+            binary,
+            "--jsonfile",
+            report_path,
+            "--quiet",
+            "--severity",
+            "low",
+            str(self.prepare_job(job)["target"]),
+        ]
+
+    def execute(self, job: JobSpec, guard: EgressGuard) -> list[RawFinding]:
+        target = str(self.prepare_job(job)["target"])
+        guard.check_url(f"https://{target}")
+        with tempfile.TemporaryDirectory(prefix="tls-") as tmp:
+            report_path = str(Path(tmp) / "tls.json")
+            argv = self.build_argv(job, report_path)
+            subprocess.run(  # noqa: S603
+                argv,
+                check=True,
+                shell=False,
+                timeout=job.max_duration_seconds,
+                capture_output=True,
+            )
+            data = json.loads(Path(report_path).read_text(encoding="utf-8"))
+        return parse_testssl_report(data)
+
+
+def parse_testssl_report(data: dict[str, Any]) -> list[RawFinding]:
+    findings: list[RawFinding] = []
+    for entry in data.get("scanResult", []):
+        severity = str(entry.get("severity", "INFO")).lower()
+        mapped = _SEVERITY.get(severity)
+        if mapped is None:
+            continue
+        findings.append(
+            RawFinding(
+                title=str(entry.get("id", "TLS finding")),
+                category="tls_configuration",
+                severity=mapped,
+                confidence="high",
+                affected_location=str(data.get("targetHost", "")) + str(entry.get("port", "")),
+                description=str(entry.get("finding", "")),
+                standard_refs=["OWASP-ASVS-5.0:9.1"],
+                evidence=str(entry.get("finding", "")),
+                raw={"id": entry.get("id")},
+            )
+        )
+    return findings

@@ -1,0 +1,312 @@
+"""API request/response schemas."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Literal
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+
+TargetKind = Literal[
+    "web",
+    "api",
+    "websocket",
+    "android",
+    "ios",
+    "windows",
+    "macos",
+    "network",
+    "cloud",
+    "source",
+    "ai",
+    "availability",
+]
+Profile = Literal[
+    "passive",
+    "safe_active",
+    "authenticated",
+    "artifact_static",
+    "lab_fuzz",
+    "availability_controlled",
+    "manual_assisted",
+]
+
+
+class OrmModel(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+
+# --- targets --------------------------------------------------------------- #
+
+
+class TargetCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: TargetKind
+    value: str = Field(min_length=1, max_length=2048)
+
+
+class TargetOut(OrmModel):
+    id: str
+    kind: str
+    value: str
+    verification_status: str
+    verification_token: str
+    verified_at: datetime | None
+    created_at: datetime
+
+
+class VerifyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    observed_token: str = Field(min_length=1, max_length=64)
+
+
+# --- scopes / authorization ------------------------------------------------ #
+
+
+class ScopeCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target_id: str
+    hosts: list[str] = Field(min_length=1)
+    url_prefixes: list[str] = Field(default_factory=list)
+    ports: list[int] = Field(default_factory=list)
+    environment: str
+    exclusions: list[str] = Field(default_factory=list)
+    allowed_test_categories: list[str] = Field(default_factory=list)
+    max_requests_per_second: int = Field(gt=0, le=1000)
+    max_concurrency: int = Field(gt=0, le=200)
+    max_duration_seconds: int = Field(gt=0, le=86400)
+    allow_private: bool = False
+    expires_at: AwareDatetime
+
+
+class ScopeOut(OrmModel):
+    id: str
+    target_id: str
+    hosts: list[str]
+    url_prefixes: list[str]
+    ports: list[int]
+    environment: str
+    exclusions: list[str]
+    allowed_test_categories: list[str]
+    max_requests_per_second: int
+    max_concurrency: int
+    max_duration_seconds: int
+    allow_private: bool
+    status: str
+    expires_at: datetime
+    created_at: datetime
+
+
+class AuthorizationCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target_id: str
+    evidence_ref: str = Field(min_length=1, max_length=1024)
+    expires_at: AwareDatetime
+
+
+class AuthorizationOut(OrmModel):
+    id: str
+    target_id: str
+    evidence_ref: str
+    expires_at: datetime
+    created_at: datetime
+
+
+# --- plans / approvals ----------------------------------------------------- #
+
+
+class PlanCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target_id: str
+    scope_id: str
+    profile: Profile = "passive"
+    environment: str = "staging"
+    adapter_ids: list[str] | None = None
+    auth_profile_id: str | None = None
+
+
+class PlanOut(OrmModel):
+    id: str
+    target_id: str
+    scope_id: str
+    profile: str
+    environment: str
+    adapter_ids: list[str]
+    auth_profile_id: str | None
+    status: str
+    created_at: datetime
+
+
+class ApproveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expires_at: AwareDatetime
+
+
+class ApprovalOut(OrmModel):
+    id: str
+    plan_id: str
+    scope_id: str
+    approver_id: str
+    status: str
+    expires_at: datetime
+    created_at: datetime
+
+
+# --- scans ----------------------------------------------------------------- #
+
+
+class ScanStartIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    plan_id: str
+    approval_id: str
+    idempotency_key: str = Field(min_length=1, max_length=200)
+
+
+class ScanOut(OrmModel):
+    id: str
+    plan_id: str
+    approval_id: str
+    status: str
+    idempotency_key: str
+    created_at: datetime
+
+
+class AuditOut(OrmModel):
+    id: str
+    actor: str
+    action: str
+    object_type: str
+    object_id: str
+    detail: dict[str, object]
+    created_at: datetime
+
+
+# --- findings / reports ---------------------------------------------------- #
+
+
+class EvidenceOut(OrmModel):
+    id: str
+    kind: str
+    excerpt: str
+    sha256: str
+    created_at: datetime
+
+
+class FindingOut(OrmModel):
+    id: str
+    scan_id: str
+    target_id: str
+    title: str
+    category: str
+    severity: str
+    confidence: str
+    status: str
+    affected_location: str
+    description: str
+    cwe_ids: list[str]
+    standard_refs: list[str]
+    tool_provenance: dict[str, object]
+    first_seen: datetime
+    last_seen: datetime
+
+
+class FindingDetailOut(FindingOut):
+    evidence: list[EvidenceOut] = []
+
+
+class ReportCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    scan_id: str
+    format: Literal["json", "html"] = "json"
+
+
+class ReportOut(OrmModel):
+    id: str
+    scan_id: str
+    format: str
+    status: str
+    sha256: str
+    created_at: datetime
+
+
+# --- API / WebSocket inventory (Phase 3) ----------------------------------- #
+
+
+class InventoryIngest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target_id: str
+    kind: Literal["openapi", "graphql", "proto"] | None = None
+    document: str = Field(min_length=1, max_length=2_000_000)
+    source_name: str = ""
+
+
+class AssetOut(OrmModel):
+    id: str
+    target_id: str
+    kind: str
+    name: str
+    auth_required: bool
+    detail: dict[str, object]
+    source: str
+    created_at: datetime
+
+
+class InventoryIngestOut(BaseModel):
+    kind: str
+    operations: int
+    assets: list[AssetOut]
+
+
+class WsContractCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target_id: str
+    contract: dict[str, object]
+    source_name: str = ""
+
+
+class WsContractOut(OrmModel):
+    id: str
+    target_id: str
+    kind: str
+    name: str
+    auth_required: bool
+    detail: dict[str, object]
+    source: str
+    created_at: datetime
+
+
+class AuthProfileCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target_id: str
+    name: str = Field(min_length=1, max_length=120)
+    secret_ref: str = Field(min_length=1, max_length=500)
+    header_name: str = "Authorization"
+
+
+class AuthProfileOut(OrmModel):
+    id: str
+    target_id: str
+    name: str
+    header_name: str
+    secret_ref: str
+    created_at: datetime
+
+
+class PluginOut(BaseModel):
+    plugin_id: str
+    name: str
+    version: str
+    available: bool
+    detail: str
+    capabilities: list[str]

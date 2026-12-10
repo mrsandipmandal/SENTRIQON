@@ -1,0 +1,31 @@
+"""Runtime configuration.
+
+PostgreSQL is the production system of record. SQLite is supported for local
+development and tests so the enforcement layer can be exercised without
+infrastructure. See docs/adr/0003-phase1-auth-and-storage.md.
+
+Artifact bytes never live in the database: they are stored under
+``artifacts_dir`` in a tenant-scoped directory. See ADR-0006.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Settings:
+    database_url: str
+    environment: str
+    artifacts_dir: str
+    max_artifact_bytes: int
+
+
+def load_settings() -> Settings:
+    return Settings(
+        database_url=os.getenv("SENTRIQON_DATABASE_URL", "sqlite:///./sentriqon.db"),
+        environment=os.getenv("SENTRIQON_ENVIRONMENT", "development"),
+        artifacts_dir=os.getenv("SENTRIQON_ARTIFACT_DIR", "./artifacts"),
+        max_artifact_bytes=int(os.getenv("SENTRIQON_MAX_ARTIFACT_BYTES", str(200 * 1024 * 1024))),
+    )
