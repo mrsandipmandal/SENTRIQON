@@ -16,13 +16,16 @@ from typing import Any
 
 from sentriqon_api.scanning.contracts import (
     AdapterHealth,
-    AdapterUnavailable,
     JobSpec,
     RawFinding,
     ScannerAdapter,
 )
 from sentriqon_api.scanning.egress import EgressGuard
-from sentriqon_api.scanning.toolchain import binary_health, toolchain_status
+from sentriqon_api.scanning.toolchain import (
+    binary_health,
+    require_binary,
+    toolchain_status,
+)
 
 _SEVERITY = {
     "critical": "critical",
@@ -63,9 +66,13 @@ class TrivyAdapter(ScannerAdapter):
         }
 
     def build_argv(self, job: JobSpec, report_path: str) -> list[str]:
-        binary = self._binary()
-        if binary is None:
-            raise AdapterUnavailable("Trivy is not installed in this worker image")
+        found = self._binary()
+        binary = require_binary(
+            self.plugin_id,
+            "Trivy is not installed in this worker image",
+            binary=found,
+            installed=toolchain_status(self.plugin_id)[1] if found else None,
+        )
         if not job.artifacts:
             raise ValueError("Trivy requires at least one uploaded artifact")
         return [

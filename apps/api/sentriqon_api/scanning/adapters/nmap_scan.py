@@ -18,7 +18,6 @@ from typing import Any
 
 from sentriqon_api.scanning.contracts import (
     AdapterHealth,
-    AdapterUnavailable,
     JobSpec,
     RawFinding,
     ScannerAdapter,
@@ -29,7 +28,11 @@ from sentriqon_api.scanning.network import (
     NetworkValidationError,
     expand_network,
 )
-from sentriqon_api.scanning.toolchain import binary_health, toolchain_status
+from sentriqon_api.scanning.toolchain import (
+    binary_health,
+    require_binary,
+    toolchain_status,
+)
 
 _SEVERITY_BY_PORT = {
     23: "high",
@@ -103,9 +106,13 @@ class NmapAdapter(ScannerAdapter):
         # Target validation runs before the binary check so a bad scope is
         # refused the same way whether nmap is installed or not.
         targets = self._targets(job, guard)
-        binary = self._binary()
-        if binary is None:
-            raise AdapterUnavailable("Nmap is not installed in this worker image")
+        found = self._binary()
+        binary = require_binary(
+            self.plugin_id,
+            "Nmap is not installed in this worker image",
+            binary=found,
+            installed=toolchain_status(self.plugin_id)[1] if found else None,
+        )
         ports = ",".join(str(int(p)) for p in job.ports)
         return [
             binary,

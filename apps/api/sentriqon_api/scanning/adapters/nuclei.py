@@ -10,13 +10,16 @@ from typing import Any
 
 from sentriqon_api.scanning.contracts import (
     AdapterHealth,
-    AdapterUnavailable,
     JobSpec,
     RawFinding,
     ScannerAdapter,
 )
 from sentriqon_api.scanning.egress import EgressGuard
-from sentriqon_api.scanning.toolchain import binary_health, toolchain_status
+from sentriqon_api.scanning.toolchain import (
+    binary_health,
+    require_binary,
+    toolchain_status,
+)
 
 
 class NucleiAdapter(ScannerAdapter):
@@ -48,9 +51,13 @@ class NucleiAdapter(ScannerAdapter):
         }
 
     def build_argv(self, job: JobSpec, output_path: str) -> list[str]:
-        binary = self._binary()
-        if binary is None:
-            raise AdapterUnavailable("nuclei is not installed in this worker image")
+        found = self._binary()
+        binary = require_binary(
+            self.plugin_id,
+            "nuclei is not installed in this worker image",
+            binary=found,
+            installed=toolchain_status(self.plugin_id)[1] if found else None,
+        )
         spec = self.prepare_job(job)
         return [
             binary,

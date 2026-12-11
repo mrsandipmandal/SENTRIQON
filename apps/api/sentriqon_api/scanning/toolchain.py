@@ -19,7 +19,7 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 
-from sentriqon_api.scanning.contracts import AdapterHealth
+from sentriqon_api.scanning.contracts import AdapterHealth, AdapterUnavailable
 
 _VERSION_RE = re.compile(r"\d+(?:\.\d+){0,3}(?:[-+._A-Za-z0-9]*)?")
 _TIMEOUT_SECONDS = 10
@@ -159,3 +159,39 @@ def binary_health(plugin_id: str, missing_detail: str) -> AdapterHealth:
             f"expected {expected}, found {installed} ({binary})",
         )
     return AdapterHealth(plugin_id, True, installed or expected, binary)
+
+
+def require_binary(
+    plugin_id: str,
+    missing_message: str,
+    mismatch_message: str | None = None,
+    binary: str | None = None,
+    installed: str | None = None,
+) -> str:
+    """Resolve the binary path for a scan run, or refuse the run.
+
+    Missing binary and wrong-version binary are the same refusal:
+    ``AdapterUnavailable``. A binary that prints no version token is used
+    as found, matching ``binary_health``; the version command is advisory
+    when it cannot be read. Callers raise their own message text so the
+    existing error strings stay stable.
+
+    ``binary`` and ``installed`` may be passed by adapters that already
+    resolved them (for example through their own ``_binary()`` seam in
+    tests); when omitted they are looked up in the catalog.
+    """
+    if binary is None or installed is None:
+        found_binary, found_installed = toolchain_status(plugin_id)
+        if binary is None:
+            binary = found_binary
+        if installed is None:
+            installed = found_installed
+    expected = pinned_version(plugin_id)
+    if binary is None:
+        raise AdapterUnavailable(missing_message)
+    if installed is not None and expected is not None and installed != expected:
+        message = mismatch_message or (
+            f"{plugin_id} version mismatch: expected {expected}, found {installed}"
+        )
+        raise AdapterUnavailable(message)
+    return binary
