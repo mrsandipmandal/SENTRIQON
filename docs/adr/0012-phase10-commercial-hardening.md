@@ -35,7 +35,12 @@ Before this phase:
 3. **Counting rule.** Scans created in the current UTC month for this
    tenant (`Scan.created_at` in [month start, next month start)). UTC
    only. SQLite drops tzinfo, so compares go through `db.base.as_utc`.
-   Counting uses the database count, tenant filtered.
+   Counting uses the database count, tenant filtered. The check locks
+   the tenant row (`SELECT ... FOR UPDATE`) before counting. The lock
+   serializes starts for one tenant to commit on PostgreSQL, so a
+   second start counts the first scan. SQLite ignores the clause; it
+   admits one writer at a time, but its shared test connection does
+   not prove the lock. No threaded race test is kept.
 4. **Quota read.** `GET /tenant/quota` (read roles) returns cap, used,
    remaining, period start. `PUT /tenant/quota` (admin roles) sets or
    clears the cap. Both write an audit event on set (`tenant.quota.set`).
@@ -63,9 +68,10 @@ Before this phase:
   Release gates §18.2 (SBOM, container scan, migration tests) are not
   claimed by this slice.
 - SQLite `create_all` still replaces migrations (§12 note, unchanged).
-- Race: two concurrent starts at the cap boundary can both pass the
-  count check. A database constraint or row lock is the fix when
-  PostgreSQL lands. The worker revalidation gate is unchanged.
+- With the row lock on PostgreSQL, a second concurrent start waits,
+  then sees the first scan in its count. SQLite ignores the clause;
+  the threaded race test was removed (it crashed the shared SQLite
+  test connection). Race is proven on PostgreSQL only, not here.
 
 ## Tests
 

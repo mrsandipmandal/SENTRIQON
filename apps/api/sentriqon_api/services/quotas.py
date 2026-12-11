@@ -104,8 +104,19 @@ def set_monthly_scan_cap(
 
 
 def check_scan_quota(session: Session, *, tenant_id: str, now: datetime) -> None:
-    """Refuse a new scan when this tenant reached its monthly cap."""
-    tenant = _get_tenant(session, tenant_id)
+    """Refuse a new scan when this tenant reached its monthly cap.
+
+    Locks the tenant row first, so concurrent starts for this tenant queue
+    here instead of both passing. Callers must commit promptly; the lock
+    is released at commit or rollback.
+    """
+    # Lock the tenant row to commit. Concurrent starts for this tenant
+    # queue here, so the count below sees earlier committed scans.
+    # SQLite ignores the clause and admits one writer at a time.
+    stmt = select(Tenant).where(Tenant.id == tenant_id).with_for_update()
+    tenant = session.scalar(stmt)
+    if tenant is None:
+        raise NotFound("tenant not found")
     cap = tenant.max_scans_per_month
     if cap is None:
         return
