@@ -10,10 +10,7 @@ the cap is refused instead of scanned.
 from __future__ import annotations
 
 import ipaddress
-import subprocess
-import tempfile
 import xml.etree.ElementTree as ET  # noqa: S314 - nmap output is trusted worker output
-from pathlib import Path
 from typing import Any
 
 from sentriqon_api.scanning.contracts import (
@@ -127,22 +124,13 @@ class NmapAdapter(ScannerAdapter):
         ]
 
     def execute(self, job: JobSpec, guard: EgressGuard) -> list[RawFinding]:
-        # Scope check first: build_argv re-checks every target with the guard.
-        self.build_argv(job, guard, "/dev/null")
+        # Scope check first: _targets re-checks every target with the guard,
+        # so an out-of-scope target is refused before the sandbox block.
+        # _targets alone (no build_argv) means no version probe runs here.
+        # No run code follows: this tool needs scoped network sandboxing,
+        # a separate decision (ADR-0014).
+        self._targets(job, guard)
         refuse_network_tool(self.plugin_id)
-        with tempfile.TemporaryDirectory(prefix="nmap-") as tmp:
-            report_path = str(Path(tmp) / "nmap.xml")
-            argv = self.build_argv(job, guard, report_path)
-            # argv is a fixed, reviewed list; no shell, no user-controlled flags.
-            subprocess.run(  # noqa: S603
-                argv,
-                check=True,
-                shell=False,
-                timeout=job.max_duration_seconds,
-                capture_output=True,
-            )
-            data = Path(report_path).read_text(encoding="utf-8")
-        return parse_nmap_xml(data)
 
     def cancel(self) -> None:
         return None

@@ -28,8 +28,10 @@ Linux only. When ``bwrap`` is absent the runner refuses by default; a
 development fallback (``allow_unsandboxed=True``) runs the same fixed argv
 directly on the host and records ``sandboxed=False``. Production callers
 must leave the fallback off. Only the file-based adapters
-(trivy/checkov/semgrep) run here; the network tools need scoped network
-access and stay out of this slice. See ADR-0014.
+(trivy/checkov/semgrep) run scans here; the network tools need scoped
+network access and stay out of this slice. Version probes for every
+binary tool (``toolchain.installed_version``) use ``run_sandboxed``
+with no input file and no work directory. See ADR-0014.
 """
 
 from __future__ import annotations
@@ -38,9 +40,11 @@ import os
 import shutil
 import signal
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NoReturn
 
 from sentriqon_api.scanning.contracts import AdapterUnavailable
 
@@ -86,36 +90,48 @@ def build_sandbox_argv(
     argv: list[str],
     *,
     tool_path: Path,
-    work_dir: Path,
+    work_dir: Path | None = None,
     input_path: Path | None = None,
 ) -> list[str]:
     """Wrap a fixed adapter argv in ``bwrap``.
 
     Only the binary file itself binds (read-only, at
     ``/opt/tools/<name>``) and only the one artifact file binds
-    (read-only, at ``/input/<name>``). The whole work directory binds
-    read-write at ``/work``: adapters write only their report file there,
-    and the host reads that file back after the run. Every other argv
-    token passes through unchanged, so scoped values such as hosts and
-    ports keep their exact form. The returned argv is the bwrap command
-    only; ``run_sandboxed`` adds the memory cap around it.
+    (read-only, at ``/input/<name>``). When ``work_dir`` is given, the
+    whole work directory binds read-write at ``/work``: adapters write
+    only their report file there, and the host reads that file back
+    after the run. Version probes pass no work directory and no input
+    file. Every other argv token passes through unchanged, so scoped
+    values such as hosts and ports keep their exact form. A token
+    outside the three binds never reaches the tool as a host path:
+    the whole input directory, or a second copy of the tool path, is
+    refused here instead of passing a path the sandbox cannot show.
+    The returned argv is the bwrap command only; ``run_sandboxed``
+    adds the memory cap around it.
     """
     bwrap = shutil.which("bwrap")
     if bwrap is None:
         raise AdapterUnavailable("bubblewrap (bwrap) is not installed in this worker image")
     tool_path = tool_path.resolve()
-    work_dir = work_dir.resolve()
+    work_dir = work_dir.resolve() if work_dir is not None else None
     input_path = input_path.resolve() if input_path is not None else None
     rewritten: list[str] = []
     for index, token in enumerate(argv):
         resolved = Path(token).resolve()
         if index == 0 and resolved == tool_path:
             rewritten.append(f"/opt/tools/{resolved.name}")
+        elif resolved == tool_path:
+            raise AdapterUnavailable("tool path may appear only as argv[0] in a sandboxed run")
         elif input_path is not None and resolved == input_path:
             rewritten.append(f"/input/{resolved.name}")
-        elif _under(resolved, work_dir) is not None:
+        elif input_path is not None and _under(resolved, input_path.parent) is not None:
+            raise AdapterUnavailable(
+                "only the one artifact file may be passed to a sandboxed tool; "
+                "its parent directory is not bound"
+            )
+        elif work_dir is not None and _under(resolved, work_dir) is not None:
             rel = resolved.relative_to(work_dir)
-            rewritten.append(f"/work/{rel.as_posix()}")
+            rewritten.append(f"/work/{rel.as_posix()}" if rel != Path(".") else "/work")
         else:
             rewritten.append(token)
     binds: list[str] = [
@@ -127,7 +143,8 @@ def build_sandbox_argv(
     ]
     if input_path is not None:
         binds.extend(["--dir", "/input", "--ro-bind", str(input_path), f"/input/{input_path.name}"])
-    binds.extend(["--bind", str(work_dir), "/work"])
+    if work_dir is not None:
+        binds.extend(["--bind", str(work_dir), "/work"])
     return [
         bwrap,
         "--ro-bind",
@@ -238,7 +255,8 @@ class NetworkToolBlocked(AdapterUnavailable):
     """
 
 
-def refuse_network_tool(plugin_id: str) -> None:
+def refuse_network_tool(plugin_id: str) -> NoReturn:
+    """Refuse a network tool in this slice (never returns)."""
     raise NetworkToolBlocked(
         f"{plugin_id} is a network tool and is not sandboxed in this worker slice; "
         "scoped network sandboxing is a separate decision (ADR-0014)"
@@ -248,7 +266,7 @@ def refuse_network_tool(plugin_id: str) -> None:
 def _run_with_workspace_watch(
     argv: list[str],
     *,
-    work_dir: Path,
+    work_dir: Path | None,
     timeout: int,
 ) -> subprocess.CompletedProcess[str]:
     """Run ``argv`` and kill it at once if ``/work`` passes the cap.
@@ -256,47 +274,57 @@ def _run_with_workspace_watch(
     The poll also enforces the timeout, so no path waits for the tool
     to finish on its own first. A ``start_new_session`` leader keeps
     systemd-run, bwrap and the tool in one process group for the kill.
+    With no ``work_dir`` (a version probe) only the timeout is watched.
+    Stdout and stderr go to host temp files, not pipes: a tool that
+    writes more than a pipe buffer fills the buffer and hangs until
+    the timeout, while a temp file never blocks it.
     """
-    process: subprocess.Popen[str] = subprocess.Popen(  # noqa: S603
-        argv,
-        shell=False,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        start_new_session=True,
-    )
-    deadline = time.monotonic() + timeout
-    try:
-        while True:
-            if _workspace_bytes(work_dir) > WORKSPACE_LIMIT_BYTES:
+    with (
+        tempfile.TemporaryFile(mode="w+t", encoding="utf-8", errors="replace") as out,
+        tempfile.TemporaryFile(mode="w+t", encoding="utf-8", errors="replace") as err,
+    ):
+        process: subprocess.Popen[str] = subprocess.Popen(  # noqa: S603
+            argv,
+            shell=False,
+            stdout=out,
+            stderr=err,
+            text=True,
+            start_new_session=True,
+        )
+        deadline = time.monotonic() + timeout
+        try:
+            while True:
+                if work_dir is not None and _workspace_bytes(work_dir) > WORKSPACE_LIMIT_BYTES:
+                    _kill_process_group(process)
+                    raise WorkspaceLimitExceeded(
+                        f"tool workspace exceeds the "
+                        f"{WORKSPACE_LIMIT_BYTES // (1024 * 1024)} MiB limit"
+                    )
+                if process.poll() is not None:
+                    break
+                if time.monotonic() >= deadline:
+                    _kill_process_group(process)
+                    raise subprocess.TimeoutExpired(argv[0], timeout)
+                time.sleep(POLL_INTERVAL_SECONDS)
+        except BaseException:
+            if process.poll() is None:
                 _kill_process_group(process)
-                raise WorkspaceLimitExceeded(
-                    f"tool workspace exceeds the {WORKSPACE_LIMIT_BYTES // (1024 * 1024)} MiB limit"
-                )
-            if process.poll() is not None:
-                break
-            if time.monotonic() >= deadline:
-                _kill_process_group(process)
-                raise subprocess.TimeoutExpired(argv[0], timeout)
-            time.sleep(POLL_INTERVAL_SECONDS)
-    except BaseException:
-        if process.poll() is None:
-            _kill_process_group(process)
-        raise
-    stdout, stderr = process.communicate()
-    return subprocess.CompletedProcess(
-        args=argv,
-        returncode=process.returncode if process.returncode is not None else -1,
-        stdout=stdout or "",
-        stderr=stderr or "",
-    )
+            raise
+        out.seek(0)
+        err.seek(0)
+        return subprocess.CompletedProcess(
+            args=argv,
+            returncode=process.returncode if process.returncode is not None else -1,
+            stdout=out.read(),
+            stderr=err.read(),
+        )
 
 
 def run_sandboxed(
     argv: list[str],
     *,
     tool_path: Path,
-    work_dir: Path,
+    work_dir: Path | None = None,
     input_path: Path | None = None,
     timeout: int,
     allow_unsandboxed: bool = False,
@@ -323,7 +351,7 @@ def run_sandboxed(
             timeout=effective_timeout,
         )
         sandboxed = SandboxResult(result.returncode, result.stdout or "", result.stderr or "", True)
-        if _workspace_bytes(work_dir) > WORKSPACE_LIMIT_BYTES:
+        if work_dir is not None and _workspace_bytes(work_dir) > WORKSPACE_LIMIT_BYTES:
             raise WorkspaceLimitExceeded("tool workspace exceeds the 500 MiB limit")
         return sandboxed
     if not allow_unsandboxed:

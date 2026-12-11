@@ -57,33 +57,68 @@ is a later decision, not part of this slice.
 6. **Network tools do not run in this slice.** ``zap``, ``nuclei``,
    ``tls``, ``nmap`` and ``schemathesis`` refuse in ``execute()`` with
    ``NetworkToolBlocked`` (an ``AdapterUnavailable``), after the egress
-   guard check where the adapter has one. Their guard checks, argv
-   builders, parsers and ``health()`` are unchanged. Real scoped
-   network sandboxing (only approved scope hosts, enforced by a
-   firewall or proxy plus the guard) is a separate decision.
+   guard check (nmap: ``_targets``, no argv built, so no version probe
+   runs). Each ``execute()`` ends at the refusal: there is no run code
+   after it, so a network binary can never run unsandboxed by mistake.
+   Their guard checks, argv builders, parsers and ``health()`` are
+   unchanged. Real scoped network sandboxing (only approved scope
+   hosts, enforced by a firewall or proxy plus the guard) is a
+   separate decision.
 7. **Refuse by default when ``bwrap`` is missing.** ``run_sandboxed``
    raises ``AdapterUnavailable`` unless ``allow_unsandboxed`` is set.
    The setting ``SENTRIQON_SANDBOX_BINARY_TOOLS`` (default on) gates the
    fallback: with it off, the same argv runs directly on the host for
    development machines. The fallback still uses the fixed argv and the
    timeout. It never runs silently in production configuration.
+8. **Version probes (``health()``) run under the same sandbox.**
+   ``installed_version`` calls ``run_sandboxed`` with no input file
+   and no work directory: the same
+   ``bwrap`` view and 1 GiB memory cap as a scan run, with only the
+   binary file bound and no input file, work directory, or network.
+   The probe timeout stays the plain 10s
+   (``toolchain._TIMEOUT_SECONDS``); the 300s lab cap never binds at
+   10s. Behaviour is unchanged: a missing binary is never probed, a
+   wrong version still reports unavailable in ``health()`` and refuses
+   the scan in ``require_binary``, and a binary that prints no version
+   token still reports available with its pin. One difference is
+   forced by the boundary: when ``bwrap`` or ``systemd-run`` is missing
+   (and the development fallback is off), the probe cannot run, so it
+   reports no version and the tool shows available with its pin,
+   exactly like a no-token binary. A scan run still refuses in that
+   state, so no scan can start unsandboxed. Tests prove: a version
+   probe cannot read a host secret file, and a probe with no
+   ``systemd-run`` keeps the pin behaviour above.
 
 ## Consequences and known gaps
 
 - A fake pinned Trivy run through the full gate, worker revalidation,
   sandbox, and parser stores findings end to end
   (``tests/integration/test_binary_adapter_fake.py``). Tests also prove:
+  a tool that prints more than one pipe buffer of output finishes
+  instead of hanging to the timeout; a host path outside the three
+  binds (the input parent directory, a second copy of the tool path)
+  is refused before the run; and each network tool refuses with
+  ``NetworkToolBlocked`` after its guard check, with no run code left
+  behind the refusal.
   only the one input file binds (a sibling secret in the same folder
   stays hidden), a host secret outside the binds is denied, a DNS
   lookup is denied, a memory hog past the 1 GiB cap is killed, a run
   with no ``systemd-run`` refuses before the tool starts, and a tool
-  that fills ``/work`` mid-run is killed before it can finish.
+  that fills ``/work`` mid-run is killed before it can finish. Unit
+  tests (``tests/unit/test_toolchain.py``) prove the version probe is
+  sandboxed too: it cannot read a host secret, and with no
+  ``systemd-run`` it reports no version while health keeps the pin.
 - CPU quota, seccomp filters, read-only rootfs hardening beyond the
   mounts above, a container runtime, and per-tenant worker hosts all
   stay open. ``bwrap`` needs ``/lib`` and ``/lib64`` binds for the
   dynamic loader and a ``/bin`` symlink for script shebangs; both are
   in the implementation and covered by the tests.
-- Health checks (``GET /plugins``) are not sandboxed. They run a fixed
-  version argv with a 10s timeout. Sandboxing health is a later step.
+- Health checks (``GET /plugins``) are sandboxed since this update:
+  the version probe runs under ``bwrap`` with the 1 GiB memory cap and
+  a 10s timeout, so a hostile or broken binary cannot read host files,
+  use the network, or use more than 1 GiB during the probe either.
+  The only state where ``health()`` shows a tool without probing it is
+  a host with no ``bwrap`` or no ``systemd-run``; scans still refuse
+  there (decision 8).
 - No real tool is installed by this slice. A live run still needs the
   install-location and download decision (§25).

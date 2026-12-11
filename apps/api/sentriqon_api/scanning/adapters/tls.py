@@ -6,10 +6,6 @@ findings. Unavailable unless testssl.sh is present in the worker image.
 
 from __future__ import annotations
 
-import json
-import subprocess
-import tempfile
-from pathlib import Path
 from typing import Any
 
 from sentriqon_api.scanning.contracts import (
@@ -73,21 +69,12 @@ class TlsAdapter(ScannerAdapter):
         ]
 
     def execute(self, job: JobSpec, guard: EgressGuard) -> list[RawFinding]:
+        # Guard first, so an out-of-scope target is refused by the guard
+        # before the sandbox block. No run code follows: this tool needs
+        # scoped network sandboxing, a separate decision (ADR-0014).
         target = str(self.prepare_job(job)["target"])
         guard.check_url(f"https://{target}")
         refuse_network_tool(self.plugin_id)
-        with tempfile.TemporaryDirectory(prefix="tls-") as tmp:
-            report_path = str(Path(tmp) / "tls.json")
-            argv = self.build_argv(job, report_path)
-            subprocess.run(  # noqa: S603
-                argv,
-                check=True,
-                shell=False,
-                timeout=job.max_duration_seconds,
-                capture_output=True,
-            )
-            data = json.loads(Path(report_path).read_text(encoding="utf-8"))
-        return parse_testssl_report(data)
 
 
 def parse_testssl_report(data: dict[str, Any]) -> list[RawFinding]:

@@ -50,7 +50,9 @@ from sentriqon_api.services import artifacts as artifacts_service
 _TERMINAL = frozenset({"completed", "failed", "cancelled"})
 
 
-_BINARY_SCAN_ADAPTERS = frozenset({"trivy", "checkov", "semgrep"})
+_SUPPLY_CHAIN_ADAPTERS = frozenset({"supply-chain-static", "trivy", "checkov", "semgrep"})
+#: Binary file tools in the supply-chain set; they run under the sandbox.
+_BINARY_SCAN_ADAPTERS = _SUPPLY_CHAIN_ADAPTERS - {"supply-chain-static"}
 
 
 class WorkerBusy(RuntimeError):
@@ -157,7 +159,6 @@ def _artifact_path(artifact: Artifact) -> Path:
 
 _MOBILE_KINDS = frozenset({"apk", "ipa"})
 _DESKTOP_KINDS = frozenset({"exe", "dll", "msi", "msix", "appx", "dmg", "pkg", "macho", "macapp"})
-_SUPPLY_CHAIN_ADAPTERS = frozenset({"supply-chain-static", "trivy", "checkov", "semgrep"})
 _SUPPLY_CHAIN_KINDS = frozenset({"source", "sbom", "image"})
 _INTELLIGENCE_KINDS = frozenset({"threat-feed"})
 _INTELLIGENCE_ADAPTERS = frozenset({"threat-intel-static"})

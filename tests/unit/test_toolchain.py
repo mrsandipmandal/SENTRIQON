@@ -8,6 +8,7 @@ exercised without any real scanner installed.
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -123,6 +124,46 @@ def test_version_token_extraction() -> None:
 def test_installed_version_failure_is_none(tmp_path: Path) -> None:
     missing = str(tmp_path / "does-not-exist")
     assert installed_version(missing, ("--version",)) is None
+
+
+def test_version_probe_is_sandboxed_and_cannot_read_host_secret(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # The version call runs under bwrap with only the binary file bound.
+    # A fake tool that tries to read a host secret next to it must see
+    # nothing, and the probe must report its version (or no token), never
+    # the secret content.
+    secret = tmp_path / "host_secret.txt"
+    secret.write_text("SECRET-TOKEN-12345\n", encoding="utf-8")
+    _fake_binary(
+        tmp_path,
+        monkeypatch,
+        "trivy",
+        f'cat "{secret}" 2>/dev/null; echo "Version: 0.58.0"',
+    )
+    health = binary_health("trivy", "trivy not found")
+    assert health.available is True
+    assert health.version == "0.58.0"
+    assert "SECRET" not in health.detail
+
+
+def test_version_probe_without_memory_cap_keeps_pin_behaviour(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # No systemd-run: the sandboxed probe refuses, installed_version
+    # returns None, and health still reports the tool available with
+    # its pin (the no-version-token behaviour). A scan run still
+    # refuses in this state; that path is covered by the sandbox tests.
+    _fake_binary(tmp_path, monkeypatch, "trivy", 'echo "Version: 0.58.0"')
+    real_which = shutil.which
+    monkeypatch.setattr(
+        "sentriqon_api.scanning.sandbox.shutil.which",
+        lambda name: None if name == "systemd-run" else real_which(name),
+    )
+    assert installed_version(str(tmp_path / "trivy"), ("--version",)) is None
+    health = binary_health("trivy", "trivy not found")
+    assert health.available is True
+    assert health.version == "0.58.0"
 
 
 def _trivy_job(tmp_path: Path) -> JobSpec:
