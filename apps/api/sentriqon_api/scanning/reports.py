@@ -1,13 +1,16 @@
 """Report generation (spec §15.3).
 
 Reports are generated in the control plane (no scanning) from persisted
-findings. Phase 2 supports JSON and HTML; PDF/SARIF are later increments.
+findings. Phase 9 formats: json, html, sarif, csv. PDF needs a renderer
+choice and stays out of this slice (see ADR-0011).
 """
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import html
+import io
 import json
 from datetime import datetime
 from typing import Any
@@ -16,12 +19,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from sentriqon_api.db.base import as_utc, utcnow
-from sentriqon_api.db.models import Finding, Report, ToolRun
+from sentriqon_api.db.models import Finding, Remediation, Report, Retest, ToolRun
 from sentriqon_api.errors import PolicyViolation
 from sentriqon_api.services import approvals, inventory, scopes, targets
 from sentriqon_api.services.scans import get_scan
 
 _SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+_LEVELS = {"critical": "error", "high": "error", "medium": "warning", "low": "note", "info": "note"}
 
 DISCLAIMER = (
     "Automated testing cannot prove an application is secure. Results are "
@@ -45,6 +49,21 @@ def build_document(session: Session, *, tenant_id: str, scan_id: str) -> dict[st
         )
     )
     findings.sort(key=lambda f: (_SEVERITY_ORDER.get(f.severity, 9), f.title.lower()))
+    remediation_by_finding: dict[str, list[Remediation]] = {}
+    retest_by_finding: dict[str, list[Retest]] = {}
+    for finding in findings:
+        remediation_by_finding[finding.id] = list(
+            session.scalars(
+                select(Remediation).where(
+                    Remediation.tenant_id == tenant_id, Remediation.finding_id == finding.id
+                )
+            )
+        )
+        retest_by_finding[finding.id] = list(
+            session.scalars(
+                select(Retest).where(Retest.tenant_id == tenant_id, Retest.finding_id == finding.id)
+            )
+        )
     runs = list(
         session.scalars(
             select(ToolRun).where(ToolRun.tenant_id == tenant_id, ToolRun.scan_id == scan.id)
@@ -67,7 +86,7 @@ def build_document(session: Session, *, tenant_id: str, scan_id: str) -> dict[st
             test_plan = []
 
     return {
-        "report_version": "1.0",
+        "report_version": "1.1",
         "generated_at": utcnow().isoformat(),
         "tenant_id": tenant_id,
         "scan": {
@@ -108,6 +127,8 @@ def build_document(session: Session, *, tenant_id: str, scan_id: str) -> dict[st
                 "severity": f.severity,
                 "confidence": f.confidence,
                 "status": f.status,
+                "assignee_id": f.assignee_id,
+                "due_at": _iso(f.due_at),
                 "affected_location": f.affected_location,
                 "description": f.description,
                 "cwe_ids": f.cwe_ids,
@@ -115,6 +136,29 @@ def build_document(session: Session, *, tenant_id: str, scan_id: str) -> dict[st
                 "tool_provenance": f.tool_provenance,
                 "first_seen": _iso(f.first_seen),
                 "last_seen": _iso(f.last_seen),
+                "remediations": [
+                    {
+                        "id": r.id,
+                        "status": r.status,
+                        "summary": r.summary,
+                        "created_by": r.created_by,
+                        "created_at": _iso(r.created_at),
+                    }
+                    for r in remediation_by_finding.get(f.id, [])
+                ],
+                "retests": [
+                    {
+                        "id": r.id,
+                        "status": r.status,
+                        "scan_id": r.scan_id,
+                        "build_ref": r.build_ref,
+                        "result_note": r.result_note,
+                        "requested_by": r.requested_by,
+                        "created_at": _iso(r.created_at),
+                        "decided_at": _iso(r.decided_at),
+                    }
+                    for r in retest_by_finding.get(f.id, [])
+                ],
             }
             for f in findings
         ],
@@ -169,6 +213,109 @@ def render_html(document: dict[str, Any]) -> str:
 """
 
 
+def render_sarif(document: dict[str, Any]) -> str:
+    """Render a minimal SARIF 2.1.0 log from the stored document facts."""
+    rules = []
+    results = []
+    seen: dict[str, str] = {}
+    for finding in document["findings"]:
+        rule_id = str(finding.get("category") or "finding")
+        if rule_id not in seen:
+            seen[rule_id] = rule_id
+            rules.append(
+                {
+                    "id": rule_id,
+                    "name": rule_id,
+                    "fullDescription": {"text": f"Category {rule_id} from Sentriqon."},
+                }
+            )
+        properties: dict[str, Any] = {
+            "sentriqonFindingId": finding["id"],
+            "sentriqonStatus": finding["status"],
+            "sentriqonConfidence": finding["confidence"],
+            "cweIds": finding.get("cwe_ids", []),
+            "standardRefs": finding.get("standard_refs", []),
+        }
+        if finding.get("assignee_id"):
+            properties["sentriqonAssigneeId"] = finding["assignee_id"]
+        if finding.get("due_at"):
+            properties["sentriqonDueAt"] = finding["due_at"]
+        results.append(
+            {
+                "ruleId": rule_id,
+                "level": _LEVELS.get(str(finding.get("severity", "")), "note"),
+                "message": {"text": str(finding.get("title", ""))},
+                "locations": [
+                    {
+                        "physicalLocation": {
+                            "artifactLocation": {"uri": str(finding.get("affected_location", ""))}
+                        }
+                    }
+                ],
+                "properties": properties,
+            }
+        )
+    log = {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {"driver": {"name": "Sentriqon", "version": "1.0", "rules": rules}},
+                "results": results,
+            }
+        ],
+    }
+    return json.dumps(log, indent=2, sort_keys=True)
+
+
+def render_csv(document: dict[str, Any]) -> str:
+    """Render one row per finding. Values are stored facts only."""
+    output = io.StringIO()
+    writer = csv.writer(output, lineterminator="\n")
+    writer.writerow(
+        [
+            "finding_id",
+            "severity",
+            "title",
+            "category",
+            "status",
+            "confidence",
+            "affected_location",
+            "assignee_id",
+            "due_at",
+            "cwe_ids",
+            "standard_refs",
+            "first_seen",
+            "last_seen",
+            "remediation_status",
+            "retest_status",
+        ]
+    )
+    for finding in document["findings"]:
+        remediations = finding.get("remediations", [])
+        retests = finding.get("retests", [])
+        writer.writerow(
+            [
+                finding["id"],
+                finding["severity"],
+                finding["title"],
+                finding["category"],
+                finding["status"],
+                finding["confidence"],
+                finding["affected_location"],
+                finding.get("assignee_id") or "",
+                finding.get("due_at") or "",
+                ";".join(finding.get("cwe_ids", [])),
+                ";".join(finding.get("standard_refs", [])),
+                finding.get("first_seen") or "",
+                finding.get("last_seen") or "",
+                remediations[-1]["status"] if remediations else "",
+                retests[-1]["status"] if retests else "",
+            ]
+        )
+    return output.getvalue()
+
+
 def generate_report(
     session: Session, *, tenant_id: str, scan_id: str, report_format: str
 ) -> Report:
@@ -177,6 +324,10 @@ def generate_report(
         content = json.dumps(document, indent=2, sort_keys=True)
     elif report_format == "html":
         content = render_html(document)
+    elif report_format == "sarif":
+        content = render_sarif(document)
+    elif report_format == "csv":
+        content = render_csv(document)
     else:
         raise PolicyViolation(
             "unsupported_format", f"unsupported report format: {report_format}", status_code=400

@@ -270,6 +270,10 @@ class Finding(Base):
     severity: Mapped[str] = mapped_column(String(20), nullable=False)
     confidence: Mapped[str] = mapped_column(String(20), nullable=False)
     status: Mapped[str] = mapped_column(String(30), nullable=False, default="new")
+    #: Phase 9 assignment (spec section 10.1, 15.2). Plain user id; membership
+    #: is checked in the service layer when the assignment is made.
+    assignee_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     affected_location: Mapped[str] = mapped_column(String(2048), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
     cwe_ids: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
@@ -291,6 +295,50 @@ class FindingEvidence(Base):
     excerpt: Mapped[str] = mapped_column(Text, nullable=False)
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Remediation(Base):
+    """A proposed fix record for one finding (spec section 12.1, Phase 9).
+
+    Proposals are records only. Nothing here deploys, commits, or pushes a
+    fix (spec section 10.4); a human applies the change outside this platform.
+    """
+
+    __tablename__ = "remediations"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("rem"))
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"), nullable=False, index=True)
+    finding_id: Mapped[str] = mapped_column(ForeignKey("findings.id"), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="proposed")
+    summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_by: Mapped[str] = mapped_column(String(120), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, index=True
+    )
+
+
+class Retest(Base):
+    """A post-fix retest request for one finding (spec section 10.5, Phase 9).
+
+    Creating a record sends no traffic. The check itself runs later through
+    the normal gate: plan, approval, worker revalidation. ``scan_id`` links
+    the completed retest scan when one exists.
+    """
+
+    __tablename__ = "retests"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("ret"))
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"), nullable=False, index=True)
+    finding_id: Mapped[str] = mapped_column(ForeignKey("findings.id"), nullable=False, index=True)
+    scan_id: Mapped[str | None] = mapped_column(ForeignKey("scans.id"), nullable=True, index=True)
+    build_ref: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="requested")
+    result_note: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    requested_by: Mapped[str] = mapped_column(String(120), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, index=True
+    )
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class Report(Base):

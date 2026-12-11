@@ -129,3 +129,35 @@ def test_remediation_output_shape() -> None:
     assert payload.match_count == 1
     assert "not confirmed" in payload.status_note.lower()
     assert payload.evidence_sha256 == "abc123"
+
+
+def test_retest_input_accepts_ids_only() -> None:
+    from sentriqon_api.mcp.contracts import RetestCreateInput
+
+    payload = RetestCreateInput(finding_id="fnd_1", build_ref="build-2")
+
+    assert payload.finding_id == "fnd_1"
+    assert payload.build_ref == "build-2"
+
+
+@pytest.mark.parametrize(
+    "forbidden",
+    [{"url": "https://lab.test"}, {"command": "nmap lab.test"}, {"approval_id": "apr_1"}],
+)
+def test_retest_input_rejects_smuggled_fields(forbidden: dict[str, str]) -> None:
+    from sentriqon_api.mcp.contracts import RetestCreateInput
+
+    with pytest.raises(ValidationError):
+        RetestCreateInput(finding_id="fnd_1", build_ref="build-2", **forbidden)
+
+
+def test_report_generate_output_shape() -> None:
+    from sentriqon_api.mcp.contracts import ReportGenerateInput, ReportGenerateOutput
+
+    payload = ReportGenerateInput(scan_id="scn_1", format="sarif")
+    assert payload.format == "sarif"
+
+    out = ReportGenerateOutput(
+        report_id="rpt_1", scan_id="scn_1", format="sarif", status="ready", sha256="abc123"
+    )
+    assert out.report_id == "rpt_1"

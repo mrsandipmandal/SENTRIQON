@@ -1,6 +1,6 @@
 # Data model
 
-Status: **Phases 1–3 implemented** in `apps/api/sentriqon_api/db/models.py`.
+Status: **Phases 1-9 implemented** in `apps/api/sentriqon_api/db/models.py`.
 
 ## Tables
 
@@ -14,6 +14,9 @@ Discovery: `target_assets` (API operations, GraphQL fields, gRPC methods, WebSoc
 contracts), `auth_profiles` (secret references only).
 
 Scanner output: `tool_runs`, `findings`, `finding_evidence`, `reports`.
+
+Lifecycle (Phase 9): `remediations`, `retests`; `findings` also carries
+`assignee_id` and `due_at`. See ADR-0011.
 
 Audit: `audit_events`.
 
@@ -49,6 +52,7 @@ from spec §12 arrive in later phases.
 - Alembic initial migration (currently `Base.metadata.create_all`).
 - PostgreSQL row-level security.
 - Artifact/evidence object storage and retention enforcement (§25.5).
-- Remediation, retest, assignment and report-version tables (Phase 9).
+- PDF reports (renderer choice is an open decision). Multi-step
+  remediation approval is not modelled yet.
 - Asset inventory beyond contracts (live GraphQL introspection, gRPC reflection,
   gateway exports) and `scan_steps` (§12.1).

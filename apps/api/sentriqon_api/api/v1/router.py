@@ -23,6 +23,7 @@ from sentriqon_api.errors import NotFound
 from sentriqon_api.scanning import reports as reports_service
 from sentriqon_api.services import approvals, audit, inventory, scopes, targets
 from sentriqon_api.services import artifacts as artifacts_service
+from sentriqon_api.services import findings as findings_service
 
 router = APIRouter(prefix="/api/v1", tags=["v1"])
 
@@ -313,7 +314,118 @@ def get_finding(
     )
     detail = schemas.FindingDetailOut.model_validate(finding)
     detail.evidence = [schemas.EvidenceOut.model_validate(item) for item in evidence]
+    detail.remediations = [
+        schemas.RemediationOut.model_validate(item)
+        for item in findings_service.list_remediations(
+            session, tenant_id=principal.tenant_id, finding_id=finding.id
+        )
+    ]
+    detail.retests = [
+        schemas.RetestOut.model_validate(item)
+        for item in findings_service.list_retests(
+            session, tenant_id=principal.tenant_id, finding_id=finding.id
+        )
+    ]
     return detail
+
+
+# --- Phase 9: finding lifecycle, remediation, retest ---------------------- #
+
+
+@router.post("/findings/{finding_id}/transition", response_model=schemas.FindingOut)
+def transition_finding(
+    finding_id: str,
+    body: schemas.FindingTransitionIn,
+    principal: Principal = Depends(_write_access),
+    session: Session = Depends(get_session),
+) -> schemas.FindingOut:
+    finding = findings_service.transition_finding(
+        session,
+        tenant_id=principal.tenant_id,
+        finding_id=finding_id,
+        actor=principal.actor,
+        new_status=body.status,
+    )
+    session.commit()
+    return schemas.FindingOut.model_validate(finding)
+
+
+@router.post("/findings/{finding_id}/assign", response_model=schemas.FindingOut)
+def assign_finding(
+    finding_id: str,
+    body: schemas.FindingAssignIn,
+    principal: Principal = Depends(_write_access),
+    session: Session = Depends(get_session),
+) -> schemas.FindingOut:
+    finding = findings_service.assign_finding(
+        session,
+        tenant_id=principal.tenant_id,
+        finding_id=finding_id,
+        actor=principal.actor,
+        assignee_id=body.assignee_id,
+        due_at=body.due_at,
+    )
+    session.commit()
+    return schemas.FindingOut.model_validate(finding)
+
+
+@router.post(
+    "/findings/{finding_id}/remediations",
+    response_model=schemas.RemediationOut,
+    status_code=201,
+)
+def create_remediation(
+    finding_id: str,
+    body: schemas.RemediationCreate,
+    principal: Principal = Depends(_write_access),
+    session: Session = Depends(get_session),
+) -> schemas.RemediationOut:
+    remediation = findings_service.create_remediation(
+        session,
+        tenant_id=principal.tenant_id,
+        finding_id=finding_id,
+        actor=principal.actor,
+        summary=body.summary,
+    )
+    session.commit()
+    return schemas.RemediationOut.model_validate(remediation)
+
+
+@router.post("/findings/{finding_id}/retests", response_model=schemas.RetestOut, status_code=201)
+def request_retest(
+    finding_id: str,
+    body: schemas.RetestCreate,
+    principal: Principal = Depends(_write_access),
+    session: Session = Depends(get_session),
+) -> schemas.RetestOut:
+    retest = findings_service.request_retest(
+        session,
+        tenant_id=principal.tenant_id,
+        finding_id=finding_id,
+        actor=principal.actor,
+        build_ref=body.build_ref,
+    )
+    session.commit()
+    return schemas.RetestOut.model_validate(retest)
+
+
+@router.post("/findings/{finding_id}/retests/decide", response_model=schemas.RetestOut)
+def decide_retest(
+    finding_id: str,
+    body: schemas.RetestDecideIn,
+    principal: Principal = Depends(_write_access),
+    session: Session = Depends(get_session),
+) -> schemas.RetestOut:
+    retest = findings_service.decide_retest(
+        session,
+        tenant_id=principal.tenant_id,
+        finding_id=finding_id,
+        actor=principal.actor,
+        outcome=body.outcome,
+        scan_id=body.scan_id,
+    )
+    session.commit()
+    return schemas.RetestOut.model_validate(retest)
 
 
 @router.post("/reports", response_model=schemas.ReportOut, status_code=201)
@@ -352,10 +464,15 @@ def get_report(
     )
     if report is None:
         raise NotFound("report not found")
-    media_type = "application/json" if report.format == "json" else "text/html"
+    media_types = {
+        "json": "application/json",
+        "html": "text/html",
+        "sarif": "application/sarif+json",
+        "csv": "text/csv; charset=utf-8",
+    }
     return Response(
         content=report.content,
-        media_type=media_type,
+        media_type=media_types.get(report.format, "text/plain"),
         headers={"Content-Disposition": f'inline; filename="{report.id}.{report.format}"'},
     )
 

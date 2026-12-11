@@ -210,6 +210,8 @@ class FindingOut(OrmModel):
     severity: str
     confidence: str
     status: str
+    assignee_id: str | None = None
+    due_at: datetime | None = None
     affected_location: str
     description: str
     cwe_ids: list[str]
@@ -221,13 +223,68 @@ class FindingOut(OrmModel):
 
 class FindingDetailOut(FindingOut):
     evidence: list[EvidenceOut] = []
+    remediations: list[RemediationOut] = []
+    retests: list[RetestOut] = []
+
+
+class FindingTransitionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: str = Field(min_length=1, max_length=30)
+
+
+class FindingAssignIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    assignee_id: str | None = None
+    due_at: AwareDatetime | None = None
+
+
+class RemediationCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    summary: str = Field(min_length=1, max_length=8000)
+
+
+class RemediationOut(OrmModel):
+    id: str
+    finding_id: str
+    status: str
+    summary: str
+    created_by: str
+    created_at: datetime
+
+
+class RetestCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    build_ref: str = Field(min_length=1, max_length=500)
+
+
+class RetestOut(OrmModel):
+    id: str
+    finding_id: str
+    scan_id: str | None
+    build_ref: str
+    status: str
+    result_note: str
+    requested_by: str
+    created_at: datetime
+    decided_at: datetime | None
+
+
+class RetestDecideIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    outcome: Literal["passed", "failed", "waived"]
+    scan_id: str | None = None
 
 
 class ReportCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     scan_id: str
-    format: Literal["json", "html"] = "json"
+    format: Literal["json", "html", "sarif", "csv"] = "json"
 
 
 class ReportOut(OrmModel):

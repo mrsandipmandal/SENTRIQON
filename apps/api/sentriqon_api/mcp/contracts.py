@@ -105,6 +105,52 @@ class ThreatLookupOutput(BaseModel):
     note: str
 
 
+# --- retest (sentriqon_retest_create, scope and approval checks) ---------- #
+
+
+class RetestCreateInput(BaseModel):
+    """Request a retest for one finding. IDs only; build_ref names the new build.
+
+    No URLs, commands, or approval ids may be smuggled: the retest itself
+    runs later through the normal gate (plan, approval, revalidation).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    finding_id: str
+    build_ref: str = Field(min_length=1, max_length=500)
+
+
+class RetestCreateOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    retest_id: str
+    finding_id: str
+    status: str
+    build_ref: str
+    note: str
+
+
+# --- report (sentriqon_report_generate) ----------------------------------- #
+
+
+class ReportGenerateInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    scan_id: str
+    format: Literal["json", "html", "sarif", "csv"] = "json"
+
+
+class ReportGenerateOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    report_id: str
+    scan_id: str
+    format: str
+    status: str
+    sha256: str
+
+
 # --- remediation draft (sentriqon_remediation_generate, no deploy) ---------- #
 
 
