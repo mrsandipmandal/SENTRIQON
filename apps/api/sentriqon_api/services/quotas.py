@@ -44,8 +44,14 @@ def month_window(now: datetime) -> tuple[datetime, datetime]:
     return start, end
 
 
-def scans_created_this_month(session: Session, *, tenant_id: str, now: datetime) -> int:
-    start, end = month_window(now)
+def _get_tenant(session: Session, tenant_id: str) -> Tenant:
+    tenant = session.scalar(select(Tenant).where(Tenant.id == tenant_id))
+    if tenant is None:
+        raise NotFound("tenant not found")
+    return tenant
+
+
+def _count_scans(session: Session, *, tenant_id: str, start: datetime, end: datetime) -> int:
     count = session.scalar(
         select(func.count(Scan.id)).where(
             Scan.tenant_id == tenant_id, Scan.created_at >= start, Scan.created_at < end
@@ -58,18 +64,17 @@ def quota_status(
     session: Session, *, tenant_id: str, now: datetime | None = None
 ) -> dict[str, object]:
     """Return this tenant's monthly scan quota usage. Read-only."""
-    tenant = session.scalar(select(Tenant).where(Tenant.id == tenant_id))
-    if tenant is None:
-        raise NotFound("tenant not found")
+    tenant = _get_tenant(session, tenant_id)
     moment = now or datetime.now(UTC)
-    used = scans_created_this_month(session, tenant_id=tenant_id, now=moment)
+    start, end = month_window(moment)
+    used = _count_scans(session, tenant_id=tenant_id, start=start, end=end)
     cap = tenant.max_scans_per_month
     return {
         "tenant_id": tenant.id,
         "max_scans_per_month": cap,
         "scans_used": used,
         "scans_remaining": None if cap is None else max(cap - used, 0),
-        "period_start": month_window(moment)[0].isoformat(),
+        "period_start": start.isoformat(),
     }
 
 
@@ -83,9 +88,7 @@ def set_monthly_scan_cap(
             f"max_scans_per_month must be between {MIN_MONTHLY_SCANS} and {MAX_MONTHLY_SCANS}",
             status_code=400,
         )
-    tenant = session.scalar(select(Tenant).where(Tenant.id == tenant_id))
-    if tenant is None:
-        raise NotFound("tenant not found")
+    tenant = _get_tenant(session, tenant_id)
     tenant.max_scans_per_month = cap
     session.flush()
     audit.record(
@@ -102,13 +105,12 @@ def set_monthly_scan_cap(
 
 def check_scan_quota(session: Session, *, tenant_id: str, now: datetime) -> None:
     """Refuse a new scan when this tenant reached its monthly cap."""
-    tenant = session.scalar(select(Tenant).where(Tenant.id == tenant_id))
-    if tenant is None:
-        raise NotFound("tenant not found")
+    tenant = _get_tenant(session, tenant_id)
     cap = tenant.max_scans_per_month
     if cap is None:
         return
-    used = scans_created_this_month(session, tenant_id=tenant_id, now=now)
+    start, end = month_window(now)
+    used = _count_scans(session, tenant_id=tenant_id, start=start, end=end)
     if used >= cap:
         raise PolicyViolation(
             "quota_exceeded",

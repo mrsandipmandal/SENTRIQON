@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from sentriqon_api.db.models import ApiCredential, Tenant
+from sentriqon_api.db.models import ApiCredential, Scan, Tenant
 from sentriqon_api.services import approvals, quotas, scopes, targets
 from sentriqon_api.services.scans import start_scan
 from sentriqon_api.services.scopes import attach_authorization
@@ -112,9 +112,7 @@ def test_quota_blocks_new_scan_but_replay_and_gate_errors_win(
         assert "quota" in over.text.lower()
 
         # Replay of the first scan: no quota used, old scan returned.
-        replay_key = session.scalar(
-            select(quotas.Scan.idempotency_key).where(quotas.Scan.id == scan_id)
-        )
+        replay_key = session.scalar(select(Scan.idempotency_key).where(Scan.id == scan_id))
         assert replay_key
         replay = client.post(
             "/api/v1/scans",

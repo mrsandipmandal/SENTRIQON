@@ -5,7 +5,7 @@ No live scan runs here. Scans are stored rows only. No traffic is sent.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import select
@@ -14,11 +14,7 @@ from sqlalchemy.orm import Session
 from sentriqon_api.db.models import ApiCredential, Scan
 from sentriqon_api.errors import NotFound, PolicyViolation
 from sentriqon_api.services import quotas
-from sentriqon_api.services.identity import issue_credential
-
-
-def _future(days: int = 7) -> datetime:
-    return datetime.now(UTC) + timedelta(days=days)
+from sentriqon_api.services.identity import bootstrap_admin, issue_credential
 
 
 def _seed_scan(session: Session, tenant_id: str, *, when: datetime, key: str) -> Scan:
@@ -102,8 +98,6 @@ def test_rotate_and_revoke_credential(session, admin) -> None:
 
 def test_cross_tenant_credential_is_not_found(session, admin, session_factory) -> None:
     tenant, _ = admin
-    from sentriqon_api.services.identity import bootstrap_admin
-
     with session_factory() as other:
         other_tenant, _ = bootstrap_admin(
             other,
