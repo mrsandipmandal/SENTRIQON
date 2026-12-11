@@ -1,19 +1,47 @@
 # AGENTS.md
 
 ## What this repo is
-- **Phase 3 (API & WebSocket) — contract-driven inventory and testing.** `SENTRIQON_Master_Technical_Specification.md` is the single source of truth for all design decisions; sections are cited as §N. A scan is queued by the API (`POST /api/v1/scans`) and executed **only** by `scripts/run_worker.py`. Nothing scans the Internet: the adapters that actually run here are `mock-lab` (fixed findings, no I/O), `api-inventory` (analyses a customer-supplied contract) and `websocket` (real RFC 6455 handshake against a scoped URL, contract-driven). ZAP, Nuclei, testssl.sh and Schemathesis are implemented but no binary is installed, so they report unavailable.
-- **No git repo is initialized.** The spec recommends `main` + SemVer tags. Any `git init`, commit or push needs the owner's explicit authorization (§22).
-- `SENTRIQON_Master_Technical_Specification.docx` is a formatted export of the `.md`; editing the `.md` makes it stale.
+- **Phases 1–10 are implemented.** `SENTRIQON_Master_Technical_Specification.md` is the
+  single source of truth for all design decisions; sections are cited as §N. A scan is
+  queued by the API (`POST /api/v1/scans`) and executed **only** by
+  `scripts/run_worker.py`. Nothing scans the Internet: the adapters that actually run
+  here are `mock-lab` (fixed findings, no I/O), `api-inventory` (analyses a
+  customer-supplied contract), `websocket` (real RFC 6455 handshake against a scoped
+  URL, contract-driven), the offline static adapters (`mobile-static`,
+  `desktop-static`, `network-inventory`, `supply-chain-static`,
+  `threat-intel-static`, `availability`) and `tls`. ZAP, Nuclei, testssl.sh,
+  Schemathesis, Nmap, Trivy, Checkov and Semgrep are implemented but no binary is
+  installed, so they report unavailable.
+- **Local git history holds the phase commits** (`main`, SemVer tags recommended by
+  the spec). The remote `origin/main` also points at the same commit `2ff8a1c`
+  (verified with `git ls-remote`), so the history is already pushed. Any further
+  push needs the owner's explicit authorization (§22). Do not push unless asked.
+- `SENTRIQON_Master_Technical_Specification.docx` is a formatted export of the `.md`;
+  editing the `.md` makes it stale.
 - `Sentriqon Cyber Shield Logo.png` is a brand asset only.
-- Directories `apps/mcp-server/`, `apps/dashboard/`, `services/*`, `workers/*`, `plugins/*` are **empty placeholders** (`.gitkeep`). Do not assume a module exists because its directory does. The real code lives in `apps/api/sentriqon_api/` (including `scanning/`), `scripts/` and `tests/`.
+- Directories `apps/mcp-server/`, `apps/dashboard/`, `services/*`, `workers/*`,
+  `plugins/*` are **empty placeholders** (`.gitkeep`). Do not assume a module exists
+  because its directory does. The real code lives in `apps/api/sentriqon_api/`
+  (including `scanning/`), `mcp/contracts.py`, `scripts/` and `tests/`.
+- Phase slices implemented: Phase 4 static mobile (APK/IPA) analysis; Phase 5 static
+  desktop (PE/MSI/MSIX/Mach-O/macOS app) analysis; Phase 6 static network inventory,
+  Nmap adapter (parser/argv only when the `nmap` binary exists) and bounded
+  availability planning; Phase 7 offline supply-chain analysis (source archives,
+  SBOM, container image layer tarballs) plus Trivy/Checkov/Semgrep adapters that
+  report unavailable when the binary is absent; Phase 8 saved-record threat lookup
+  and draft findings (no live feed fetch, no live AI model call); Phase 9 finding
+  lifecycle, assignment, remediation and retest records plus SARIF/CSV/HTML/JSON
+  reports; Phase 10 per-tenant monthly scan quota at the start gate and API-key
+  rotation/revocation. MCP is contracts only (no MCP server). See
+  `docs/adr/0006`–`docs/adr/0012` and `docs/data-model/README.md`.
 
 ## Commands (verified working)
 ```bash
 uv sync                 # deps; lockfile uv.lock
-uv run pytest           # 82 tests; pythonpath = ["apps/api"] (pytest-only!)
+uv run pytest           # 214 tests; pythonpath = ["apps/api"] (pytest-only!)
 uv run ruff check .     # lint  (B008 ignored for fastapi.Depends)
-uv run ruff format --check .
-uv run mypy apps/api/sentriqon_api   # strict; 42 files
+uv run ruff format --check .   # 123 files already formatted
+uv run mypy apps/api/sentriqon_api   # strict; 71 files
 
 uv run uvicorn --app-dir apps/api sentriqon_api.main:app --reload
 uv run python scripts/run_worker.py --once        # drain queued scans
@@ -33,6 +61,11 @@ target verified, the scope active+owned, the approval matching+unexpired, and an
 engagement authorization active. Cross-tenant reads return **404**, not 403, so
 existence never leaks.
 
+The Phase 10 quota check runs **last** in `start_scan`, after the idempotent
+replay return and after every gate check above, and raises `429 quota_exceeded`
+(`services/quotas.py::check_scan_quota`). A refused request must not leak quota
+state, and quota only refuses; it never allows a scan the gate would refuse.
+
 `scanning/worker.py::_revalidate` re-checks the same conditions immediately
 before execution, because approval or authorization can lapse between queueing
 and running; it also refuses an `authenticated` plan with no auth profile
@@ -42,13 +75,13 @@ audit event is written. Tests: `tests/unit/test_scan_gate.py`,
 `tests/integration/test_api_flow.py`, `tests/integration/test_scan_worker.py`.
 
 Storage/auth decisions are in `docs/adr/0003-phase1-auth-and-storage.md`, the
-scanning/egress decisions in `docs/adr/0004-phase2-scanning-and-egress.md`, and
+scanning/egress decisions in `docs/adr/0004-phase2-scanning-and-egress.md`,
 the contract-driven API/WebSocket decisions in
-`docs/adr/0005-phase3-api-and-websocket.md`: API keys (salted PBKDF2) now, OIDC
-and PostgreSQL RLS deferred; `create_all` instead of migrations; workers are
-processes, not sandboxes; egress is in-process, not a proxy; YAML OpenAPI and
-live GraphQL/gRPC discovery are not supported yet. Do not silently finalize
-those.
+`docs/adr/0005-phase3-api-and-websocket.md`, and the later phase slices in
+`docs/adr/0006`–`0012`: API keys (salted PBKDF2) now, OIDC and PostgreSQL RLS
+deferred; `create_all` instead of migrations; workers are processes, not
+sandboxes; egress is in-process, not a proxy; YAML OpenAPI and live GraphQL/gRPC
+discovery are not supported yet. Do not silently finalize those.
 
 ## Non-negotiable safety invariants
 Read §2.3 (principles), §7.5, §8 (authorization/scope/egress), §9.4 (plugin security), §10.4 (AI rules) before writing any scan, worker or MCP code.
@@ -65,6 +98,26 @@ Read §2.3 (principles), §7.5, §8 (authorization/scope/egress), §9.4 (plugin 
 - **Secrets.** API keys as salted hashes; external credentials as secret-manager refs. Never log or persist plaintext. Evidence is redacted and hashed before storage.
 - **No shell.** Adapters build argv lists and call `subprocess.run(..., shell=False)` with a fixed flag set. Never interpolate scope data into a command string.
 
+## Phase 9 and 10 notes
+- **Finding lifecycle** (`services/findings.py`): manual move to `resolved` is
+  always refused (`retest_required`); only a passed or waived retest decides
+  `resolved`. Manual move to `retest_pending` is refused
+  (`retest_record_required`); use `request_retest` to create the record, which
+  sends no traffic. `decide_retest(passed)` requires a `completed` scan for the
+  same target and refuses (`finding_still_present`) when that scan still shows
+  the same fingerprint or the same category + affected location.
+  A retest scan must pass the normal gate (plan, approval, worker revalidation).
+  No live target without scope, approval and worker revalidation.
+- **Reports**: `json`, `html`, `sarif`, `csv` (no PDF; renderer choice is an open
+  §25 decision).
+- **Phase 10 quota**: `tenants.max_scans_per_month` (nullable; `None` = no cap,
+  valid 1–100000), counted in the current UTC month. `check_scan_quota` locks
+  the tenant row (`with_for_update()`, held to commit) so concurrent starts
+  queue; the lock holds on PostgreSQL, SQLite ignores the clause, and the race
+  is proven on PostgreSQL only (ADR-0012). Credential rotation issues a new
+  credential for the same user/role and revokes the old one; the plaintext is
+  returned once; rotating a revoked key is refused (`credential_revoked`).
+
 ## Toolchain gotchas
 - SQLite drops `tzinfo` on round-trip. Always compare datetimes through `db.base.as_utc`, never raw `expires_at > now`.
 - `ruff` B008 is configured to allow `fastapi.Depends`; role dependencies are module-level singletons in `api/v1/router.py` for the same reason.
@@ -72,19 +125,19 @@ Read §2.3 (principles), §7.5, §8 (authorization/scope/egress), §9.4 (plugin 
 - `models.py` uses `create_all` at startup; adding a model with no migration is expected now but must be revisited before persistent deployment.
 - Adapters must degrade when the tool is absent: `health()` reports `available=False`, `build_argv` raises `AdapterUnavailable`, and the worker records a failed `ToolRun` instead of crashing the scan loop.
 - `mock-lab` is lab-only and must never be a production default (`DEFAULT_WEB_ADAPTERS` = `zap`, `nuclei`, `tls`).
-- ZAP, Nuclei, testssl.sh and Schemathesis adapters are written and unit-tested via their report parsers but have **never been executed against a live tool** in this repo.
+- ZAP, Nuclei, testssl.sh, Schemathesis, Nmap, Trivy, Checkov and Semgrep adapters are written and unit-tested via their report parsers but have **never been executed against a live tool** in this repo.
 - Only OpenAPI **JSON**, GraphQL **SDL** and protobuf **source** are parsed. YAML OpenAPI returns `422 invalid_inventory` on purpose; do not "fix" it without adding a parser dependency and an ADR update.
 - `auth_profiles` stores `secret_ref` only. A literal credential is rejected (`422 secret_ref_required`). There is no secret resolver yet, so authenticated scans against a live target cannot run; keep it that way rather than stashing plaintext.
 - WebSocket tests patch `scanning.egress.ip_is_blocked` to reach a loopback fixture server. That seam is **test-only**; loopback stays blocked in production.
 
 ## Delivery constraints
-- **One phase at a time, in order** (§22: 0 Foundation → 10 Commercial Hardening). Phase 4 is Android & iOS artifact analysis.
+- **One phase at a time, in order** (§22: 0 Foundation → 10 Commercial Hardening). Phases 1–10 slices are implemented and committed; the remaining Phase 10 exit work (pen-test, restore drills, SSO, Local Agent, RLS) needs §25 decisions and human ops work — do not silently finalize it.
 - **MVP is a vertical slice** (§23), not "all engines at once".
 - Control plane is a **modular monolith**; split services only when justified.
 - §25 open decisions (license, deployment, AI provider, identity provider, evidence retention, Local Agent scope, commercial adapters) need confirmation. `LICENSE` is intentionally absent; do not add one.
 
 ## Testing (§18)
-- Layers so far: unit (keys, gate, egress, redaction, adapter argv/parsers, scope rules, OpenAPI/GraphQL/proto inventory, WebSocket contract and live handshake) + contract (MCP schemas) + integration (HTTP flow, roles, tenant isolation, worker→findings→report, revalidation refusal, inventory ingest → API scan → test plan).
+- Layers so far: unit (keys, gate, egress, redaction, adapter argv/parsers, scope rules, OpenAPI/GraphQL/proto inventory, WebSocket contract and live handshake, finding lifecycle, quotas) + contract (MCP schemas) + integration (HTTP flow, roles, tenant isolation, worker→findings→report, revalidation refusal, inventory ingest → API scan → test plan, remediation flow, quota flow).
 - **Lab fixtures only** (Juice Shop, WebGoat, crAPI, local mocks, sample binaries). Never point suites at public third-party targets.
 - Release gates add SBOM, dependency/container scans, MCP schema back-compat, Postgres migration tests and backup/restore.
 
