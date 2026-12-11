@@ -44,6 +44,7 @@ _KIND_SUFFIX = {
     "source": ".zip",
     "sbom": ".json",
     "image": ".tar",
+    "threat-feed": ".json",
 }
 _MEDIA_TYPES = {
     "apk": "application/vnd.android.package-archive",
@@ -60,8 +61,9 @@ _MEDIA_TYPES = {
     "source": "application/zip",
     "sbom": "application/json",
     "image": "application/x-tar",
+    "threat-feed": "application/json",
 }
-#: Mobile (Phase 4), desktop (Phase 5) and supply-chain (Phase 7) artifact kinds (§22).
+#: Mobile (Phase 4), desktop (Phase 5), supply-chain (Phase 7), threat (Phase 8) kinds (§22).
 KNOWN_KINDS = frozenset(_KIND_SUFFIX)
 
 
@@ -108,6 +110,8 @@ def detect_kind(names: list[str], declared: str | None, data: bytes = b"") -> st
         return "sbom"
     if _looks_like_image_tar(data):
         return "image"
+    if declared == "threat-feed" and _looks_like_threat_feed(data):
+        return "threat-feed"
     if looks_like_pe(data):
         return declared if declared in {"exe", "dll"} else "exe"
     if looks_like_msi(data):
@@ -121,7 +125,7 @@ def detect_kind(names: list[str], declared: str | None, data: bytes = b"") -> st
     raise PolicyViolation(
         "unsupported_artifact",
         "package is not a supported APK, IPA, EXE/DLL, MSI, MSIX/APPX, "
-        "macOS app bundle, Mach-O binary, source archive, SBOM or image tar",
+        "macOS app bundle, Mach-O binary, source archive, SBOM, image tar or threat file",
         status_code=415,
     )
 
@@ -129,6 +133,16 @@ def detect_kind(names: list[str], declared: str | None, data: bytes = b"") -> st
 def _looks_like_sbom(data: bytes) -> bool:
     try:
         parse_sbom(data)
+        return True
+    except Exception:  # noqa: BLE001 - detection must not crash intake
+        return False
+
+
+def _looks_like_threat_feed(data: bytes) -> bool:
+    try:
+        from sentriqon_api.scanning.threat_feed import parse_threat_feed  # noqa: PLC0415
+
+        parse_threat_feed(data)
         return True
     except Exception:  # noqa: BLE001 - detection must not crash intake
         return False

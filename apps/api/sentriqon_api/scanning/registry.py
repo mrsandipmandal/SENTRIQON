@@ -14,6 +14,7 @@ from sentriqon_api.scanning.adapters.nuclei import NucleiAdapter
 from sentriqon_api.scanning.adapters.schemathesis import SchemathesisAdapter
 from sentriqon_api.scanning.adapters.semgrep_scan import SemgrepAdapter
 from sentriqon_api.scanning.adapters.supply_chain_static import SupplyChainStaticAdapter
+from sentriqon_api.scanning.adapters.threat_intel_static import ThreatIntelStaticAdapter
 from sentriqon_api.scanning.adapters.tls import TlsAdapter
 from sentriqon_api.scanning.adapters.trivy_scan import TrivyAdapter
 from sentriqon_api.scanning.adapters.websocket import WebSocketAdapter
@@ -39,6 +40,7 @@ _ADAPTERS: dict[str, ScannerAdapter] = {
         TrivyAdapter(),
         CheckovAdapter(),
         SemgrepAdapter(),
+        ThreatIntelStaticAdapter(),
     )
 }
 
@@ -56,6 +58,8 @@ DEFAULT_NETWORK_ADAPTERS: tuple[str, ...] = ("network-inventory", "nmap")
 DEFAULT_AVAILABILITY_ADAPTERS: tuple[str, ...] = ("availability",)
 # Supply chain: offline static analysis by default; external tools need binaries.
 DEFAULT_SUPPLY_CHAIN_ADAPTERS: tuple[str, ...] = ("supply-chain-static",)
+# Intelligence: saved-record context only; no live feed or model call in this phase.
+DEFAULT_INTELLIGENCE_ADAPTERS: tuple[str, ...] = ("threat-intel-static",)
 
 
 class UnknownAdapter(KeyError):

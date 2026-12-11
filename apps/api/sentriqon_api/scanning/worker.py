@@ -32,6 +32,7 @@ from sentriqon_api.scanning.registry import (
     DEFAULT_API_ADAPTERS,
     DEFAULT_AVAILABILITY_ADAPTERS,
     DEFAULT_DESKTOP_ADAPTERS,
+    DEFAULT_INTELLIGENCE_ADAPTERS,
     DEFAULT_MOBILE_ADAPTERS,
     DEFAULT_NETWORK_ADAPTERS,
     DEFAULT_SUPPLY_CHAIN_ADAPTERS,
@@ -118,6 +119,8 @@ _MOBILE_KINDS = frozenset({"apk", "ipa"})
 _DESKTOP_KINDS = frozenset({"exe", "dll", "msi", "msix", "appx", "dmg", "pkg", "macho", "macapp"})
 _SUPPLY_CHAIN_ADAPTERS = frozenset({"supply-chain-static", "trivy", "checkov", "semgrep"})
 _SUPPLY_CHAIN_KINDS = frozenset({"source", "sbom", "image"})
+_INTELLIGENCE_KINDS = frozenset({"threat-feed"})
+_INTELLIGENCE_ADAPTERS = frozenset({"threat-intel-static"})
 
 
 def _needs_artifacts(plan: ScanPlan) -> bool:
@@ -131,6 +134,7 @@ def _needs_artifacts(plan: ScanPlan) -> bool:
         or "mobile-static" in (plan.adapter_ids or [])
         or "desktop-static" in (plan.adapter_ids or [])
         or bool(_SUPPLY_CHAIN_ADAPTERS & set(plan.adapter_ids or []))
+        or bool(_INTELLIGENCE_ADAPTERS & set(plan.adapter_ids or []))
     )
 
 
@@ -230,7 +234,9 @@ def run_scan(
         selected = tuple(plan.adapter_ids)
     elif _needs_artifacts(plan):
         kinds = {artifact.kind for artifact in job.artifacts}
-        if kinds & _SUPPLY_CHAIN_KINDS:
+        if kinds & _INTELLIGENCE_KINDS:
+            selected = DEFAULT_INTELLIGENCE_ADAPTERS
+        elif kinds & _SUPPLY_CHAIN_KINDS:
             selected = DEFAULT_SUPPLY_CHAIN_ADAPTERS
         elif kinds & _DESKTOP_KINDS and not kinds & _MOBILE_KINDS:
             selected = DEFAULT_DESKTOP_ADAPTERS
@@ -240,6 +246,8 @@ def run_scan(
             selected = DEFAULT_MOBILE_ADAPTERS + DEFAULT_DESKTOP_ADAPTERS
         else:
             selected = DEFAULT_MOBILE_ADAPTERS
+    elif target.kind == "ai":
+        selected = DEFAULT_INTELLIGENCE_ADAPTERS
     elif target.kind in {"cloud", "source"}:
         selected = DEFAULT_SUPPLY_CHAIN_ADAPTERS
     elif plan.profile == "availability_controlled":
@@ -268,6 +276,8 @@ def run_scan(
 
         try:
             adapter = get_adapter(plugin_id)
+            if plugin_id == "threat-intel-static":
+                adapter.inject_session(session)  # type: ignore[attr-defined]
             tool_run.plugin_version = adapter.version
             adapter.validate_config(job)
             raw_findings = adapter.execute(job, egress)

@@ -322,6 +322,65 @@ class AuthProfileOut(OrmModel):
     created_at: datetime
 
 
+class ThreatLookupIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    finding_id: str
+    threat_artifact_id: str | None = None
+    sbom_artifact_id: str | None = None
+    # Legacy alias for threat_artifact_id. Kept so old callers still work.
+    artifact_id: str | None = None
+
+
+class ThreatMatchOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    record_id: str
+    source: str
+    title: str
+    severity: str
+    match_kind: str
+    matched_id: str
+    component: str
+    in_kev: bool
+    epss_score: float | None = None
+    cvss_score: float | None = None
+    note: str
+
+
+class ThreatLookupOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    finding_id: str
+    matches: list[ThreatMatchOut]
+    note: str
+
+
+class FindingDraftIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    finding_id: str
+    threat_artifact_id: str | None = None
+    sbom_artifact_id: str | None = None
+    # Legacy alias for threat_artifact_id. Kept so old callers still work.
+    artifact_id: str | None = None
+
+
+class FindingDraftOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    finding_id: str
+    title: str
+    status_note: str
+    summary: str
+    impact: str
+    remediation: str
+    missing: list[str]
+    evidence_sha256: str
+    match_count: int
+    note: str
+
+
 class PluginOut(BaseModel):
     plugin_id: str
     name: str

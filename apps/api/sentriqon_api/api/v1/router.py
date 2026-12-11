@@ -552,3 +552,60 @@ def list_plugins(
             )
         )
     return plugins
+
+
+# --- Phase 8: saved-record threat lookup and drafts (read-only) ---------- #
+
+
+@router.post("/threat-lookup", response_model=schemas.ThreatLookupOut)
+def threat_lookup(
+    body: schemas.ThreatLookupIn,
+    principal: Principal = Depends(_read_access),
+    session: Session = Depends(get_session),
+) -> schemas.ThreatLookupOut:
+    from sentriqon_api.services import threats as threats_service
+
+    finding, matches = threats_service.lookup_for_finding(
+        session,
+        tenant_id=principal.tenant_id,
+        finding_id=body.finding_id,
+        threat_artifact_id=body.threat_artifact_id,
+        sbom_artifact_id=body.sbom_artifact_id,
+        artifact_id=body.artifact_id,
+    )
+    views = [threats_service.match_view(m) for m in matches]
+    return schemas.ThreatLookupOut(
+        finding_id=finding.id,
+        matches=[schemas.ThreatMatchOut.model_validate(v) for v in views],
+        note=threats_service.NOTE,
+    )
+
+
+@router.post("/finding-drafts", response_model=schemas.FindingDraftOut)
+def finding_draft(
+    body: schemas.FindingDraftIn,
+    principal: Principal = Depends(_read_access),
+    session: Session = Depends(get_session),
+) -> schemas.FindingDraftOut:
+    from sentriqon_api.services import threats as threats_service
+
+    draft = threats_service.draft_for(
+        session,
+        tenant_id=principal.tenant_id,
+        finding_id=body.finding_id,
+        threat_artifact_id=body.threat_artifact_id,
+        sbom_artifact_id=body.sbom_artifact_id,
+        artifact_id=body.artifact_id,
+    )
+    return schemas.FindingDraftOut(
+        finding_id=draft.finding_id,
+        title=draft.title,
+        status_note=draft.status_note,
+        summary=draft.summary,
+        impact=draft.impact,
+        remediation=draft.remediation,
+        missing=list(draft.missing),
+        evidence_sha256=draft.evidence_sha256,
+        match_count=draft.match_count,
+        note=threats_service.NOTE,
+    )
