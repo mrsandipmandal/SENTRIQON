@@ -296,6 +296,34 @@ class ReportOut(OrmModel):
     created_at: datetime
 
 
+# --- tenant quota and credential rotation (Phase 10) ----------------------- #
+
+
+class QuotaOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tenant_id: str
+    max_scans_per_month: int | None
+    scans_used: int
+    scans_remaining: int | None
+    period_start: str
+
+
+class QuotaSetIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    max_scans_per_month: int | None = Field(default=None, ge=1, le=100_000)
+
+
+class CredentialIssuedOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    credential_id: str
+    api_key: str
+    role: str
+    note: str
+
+
 # --- artifacts (Phase 4) --------------------------------------------------- #
 
 

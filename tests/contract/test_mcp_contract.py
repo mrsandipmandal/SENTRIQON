@@ -161,3 +161,26 @@ def test_report_generate_output_shape() -> None:
         report_id="rpt_1", scan_id="scn_1", format="sarif", status="ready", sha256="abc123"
     )
     assert out.report_id == "rpt_1"
+
+
+def test_quota_status_output_shape() -> None:
+    from sentriqon_api.mcp.contracts import QuotaStatusOutput
+
+    out = QuotaStatusOutput(
+        tenant_id="ten_1",
+        max_scans_per_month=100,
+        scans_used=3,
+        scans_remaining=97,
+        period_start="2026-12-01T00:00:00+00:00",
+    )
+    assert out.scans_remaining == 97
+
+    with pytest.raises(ValidationError):
+        QuotaStatusOutput(
+            tenant_id="ten_1",
+            max_scans_per_month=100,
+            scans_used=3,
+            scans_remaining=97,
+            period_start="2026-12-01T00:00:00+00:00",
+            charge_amount=10,
+        )

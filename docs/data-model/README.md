@@ -1,6 +1,6 @@
 # Data model
 
-Status: **Phases 1-9 implemented** in `apps/api/sentriqon_api/db/models.py`.
+Status: **Phases 1-10 implemented** in `apps/api/sentriqon_api/db/models.py`.
 
 ## Tables
 
@@ -17,6 +17,9 @@ Scanner output: `tool_runs`, `findings`, `finding_evidence`, `reports`.
 
 Lifecycle (Phase 9): `remediations`, `retests`; `findings` also carries
 `assignee_id` and `due_at`. See ADR-0011.
+
+Quota (Phase 10): `tenants.max_scans_per_month` caps created scans per
+UTC month at the gate. See ADR-0012.
 
 Audit: `audit_events`.
 

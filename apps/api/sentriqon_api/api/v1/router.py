@@ -24,6 +24,7 @@ from sentriqon_api.scanning import reports as reports_service
 from sentriqon_api.services import approvals, audit, inventory, scopes, targets
 from sentriqon_api.services import artifacts as artifacts_service
 from sentriqon_api.services import findings as findings_service
+from sentriqon_api.services import quotas as quotas_service
 
 router = APIRouter(prefix="/api/v1", tags=["v1"])
 
@@ -475,6 +476,74 @@ def get_report(
         media_type=media_types.get(report.format, "text/plain"),
         headers={"Content-Disposition": f'inline; filename="{report.id}.{report.format}"'},
     )
+
+
+# --- Phase 10: tenant quota and credential rotation (bounded slice) ------ #
+
+
+@router.get("/tenant/quota", response_model=schemas.QuotaOut)
+def get_tenant_quota(
+    principal: Principal = Depends(_read_access),
+    session: Session = Depends(get_session),
+) -> schemas.QuotaOut:
+    return schemas.QuotaOut.model_validate(
+        quotas_service.quota_status(session, tenant_id=principal.tenant_id)
+    )
+
+
+@router.put("/tenant/quota", response_model=schemas.QuotaOut)
+def set_tenant_quota(
+    body: schemas.QuotaSetIn,
+    principal: Principal = Depends(_admin_access),
+    session: Session = Depends(get_session),
+) -> schemas.QuotaOut:
+    quotas_service.set_monthly_scan_cap(
+        session,
+        tenant_id=principal.tenant_id,
+        actor=principal.actor,
+        cap=body.max_scans_per_month,
+    )
+    session.commit()
+    return schemas.QuotaOut.model_validate(
+        quotas_service.quota_status(session, tenant_id=principal.tenant_id)
+    )
+
+
+@router.post("/credentials/{credential_id}/rotate", response_model=schemas.CredentialIssuedOut)
+def rotate_credential(
+    credential_id: str,
+    principal: Principal = Depends(_admin_access),
+    session: Session = Depends(get_session),
+) -> schemas.CredentialIssuedOut:
+    record, plaintext = quotas_service.rotate_credential(
+        session,
+        tenant_id=principal.tenant_id,
+        credential_id=credential_id,
+        actor=principal.actor,
+    )
+    session.commit()
+    return schemas.CredentialIssuedOut(
+        credential_id=record.id,
+        api_key=plaintext,
+        role=record.role,
+        note="New key returned once. The old key is revoked.",
+    )
+
+
+@router.post("/credentials/{credential_id}/revoke")
+def revoke_credential(
+    credential_id: str,
+    principal: Principal = Depends(_admin_access),
+    session: Session = Depends(get_session),
+) -> dict[str, str]:
+    quotas_service.revoke_credential(
+        session,
+        tenant_id=principal.tenant_id,
+        credential_id=credential_id,
+        actor=principal.actor,
+    )
+    session.commit()
+    return {"credential_id": credential_id, "status": "revoked"}
 
 
 @router.get("/adapters", response_model=list[str])

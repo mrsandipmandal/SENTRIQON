@@ -151,6 +151,21 @@ class ReportGenerateOutput(BaseModel):
     sha256: str
 
 
+# --- tenant quota status (sentriqon_quota_status, read-only) -------------- #
+
+
+class QuotaStatusOutput(BaseModel):
+    """Read-only quota view. Mirrors REST GET /tenant/quota."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tenant_id: str
+    max_scans_per_month: int | None
+    scans_used: int
+    scans_remaining: int | None
+    period_start: str
+
+
 # --- remediation draft (sentriqon_remediation_generate, no deploy) ---------- #
 
 

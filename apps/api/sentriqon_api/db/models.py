@@ -42,6 +42,9 @@ class Tenant(Base):
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("ten"))
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     slug: Mapped[str] = mapped_column(String(100), nullable=False, unique=True)
+    #: Phase 10 billing-ready quota (§22, §16.1). Monthly cap on created
+    #: scans. None means no cap. Enforced in services/scans.start_scan.
+    max_scans_per_month: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 

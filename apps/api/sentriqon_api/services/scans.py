@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from sentriqon_api.db.base import utcnow
 from sentriqon_api.db.models import Scan
 from sentriqon_api.errors import NotFound, PolicyViolation
-from sentriqon_api.services import approvals, audit
+from sentriqon_api.services import approvals, audit, quotas
 from sentriqon_api.services.scopes import active_authorization, get_scope, scope_is_active
 from sentriqon_api.services.targets import get_target
 
@@ -70,6 +70,11 @@ def start_scan(
             "no active engagement authorization for this target",
             status_code=403,
         )
+
+    # Quota runs last, after every gate check above and after the idempotent
+    # replay return. A replay therefore uses no quota, and a refused request
+    # reveals nothing about quota state. Quota only refuses; never allows.
+    quotas.check_scan_quota(session, tenant_id=tenant_id, now=now)
 
     scan = Scan(
         tenant_id=tenant_id,
