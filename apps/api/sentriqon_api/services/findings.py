@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from sentriqon_api.db.base import utcnow
@@ -291,8 +291,10 @@ def decide_retest(
 
     outcome is one of passed, failed, waived.
     - passed: requires a scan_id (the completed retest scan). Resolves only
-      if that scan does not contain a finding with the same fingerprint;
-      otherwise the decision is refused and the retest stays open.
+      if that scan shows no finding for the same weakness at the same
+      location: same fingerprint, or same category + affected_location
+      (a scanner may retitle a finding, which changes the fingerprint).
+      Otherwise the decision is refused and the retest stays open.
     - failed: requires a scan_id. Finding returns to fix_in_progress.
     - waived: documented human disposition. No scan needed. Resolves.
 
@@ -328,14 +330,22 @@ def decide_retest(
             status_code=400,
         )
     # Evidence check for a pass: the linked completed scan must not contain a
-    # finding with the same fingerprint. Same fingerprint means the weakness
-    # still appears, so a passed outcome is refused and the retest stays open.
+    # finding for the same weakness at the same location. Two signals count:
+    # (a) same fingerprint (exact match), or (b) same category and
+    # affected_location. Signal (b) matters because the fingerprint is a
+    # hash of title+category+location, so a scanner that retitles a finding
+    # changes the fingerprint while the weakness stays. If either matches,
+    # the passed outcome is refused and the retest stays open.
     if outcome == "passed" and scan_id:
         still_present = session.scalar(
             select(Finding.id).where(
                 Finding.tenant_id == tenant_id,
                 Finding.scan_id == scan_id,
-                Finding.fingerprint == finding.fingerprint,
+                or_(
+                    Finding.fingerprint == finding.fingerprint,
+                    (Finding.category == finding.category)
+                    & (Finding.affected_location == finding.affected_location),
+                ),
             )
         )
         if still_present is not None:

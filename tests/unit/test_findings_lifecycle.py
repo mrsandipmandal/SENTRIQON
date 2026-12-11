@@ -331,3 +331,62 @@ def test_retest_passed_is_refused_when_scan_still_has_finding(session, admin) ->
     session.refresh(retest)
     assert finding.status == "retest_pending"
     assert retest.status == "requested"
+
+
+def test_retest_passed_is_refused_when_fingerprint_changed(session, admin) -> None:
+    tenant, _ = admin
+    target_id, plan_id, approval_id = _ready_target(session, tenant.id)
+    finding = _seed_finding(session, tenant.id, target_id=target_id)
+    session.commit()
+    _to_fix_in_progress(session, tenant.id, finding)
+
+    retest = findings_service.request_retest(
+        session, tenant_id=tenant.id, finding_id=finding.id, actor="a", build_ref="build-2"
+    )
+    session.commit()
+
+    scan, _ = start_scan(
+        session,
+        tenant_id=tenant.id,
+        plan_id=plan_id,
+        approval_id=approval_id,
+        idempotency_key="retest-changedfp-1",
+        actor="analyst",
+    )
+    scan.status = "completed"
+    # Retitled finding: new fingerprint, same category and location.
+    session.add(
+        Finding(
+            tenant_id=tenant.id,
+            scan_id=scan.id,
+            target_id=target_id,
+            fingerprint="different-fp-after-retitle",
+            title="Cross-site scripting (retitled)",
+            category=finding.category,
+            severity="high",
+            confidence="high",
+            affected_location=finding.affected_location,
+            description="Reflected input in search.",
+            cwe_ids=["CWE-79"],
+            standard_refs=[],
+            tool_provenance={},
+            first_seen=utcnow(),
+            last_seen=utcnow(),
+        )
+    )
+    session.commit()
+
+    with pytest.raises(PolicyViolation, match="still contains"):
+        findings_service.decide_retest(
+            session,
+            tenant_id=tenant.id,
+            finding_id=finding.id,
+            actor="a",
+            outcome="passed",
+            scan_id=scan.id,
+        )
+    session.rollback()
+    session.refresh(finding)
+    session.refresh(retest)
+    assert finding.status == "retest_pending"
+    assert retest.status == "requested"
