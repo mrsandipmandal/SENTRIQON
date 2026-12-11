@@ -19,7 +19,6 @@ from sentriqon_api.scanning.toolchain import (
     _first_version_token,
     binary_health,
     installed_version,
-    pinned_version,
     require_binary,
     toolchain_status,
 )
@@ -65,7 +64,6 @@ def test_missing_binary_reports_unavailable(
 
 
 def test_unknown_plugin_is_not_in_catalog() -> None:
-    assert pinned_version("mock-lab") is None
     assert toolchain_status("mock-lab") == (None, None)
 
 
@@ -89,7 +87,7 @@ def test_version_mismatch_reports_unavailable(
     assert "expected 0.58.0" in health.detail
 
 
-def test_no_version_token_reports_unavailable(
+def test_no_version_token_reports_available_with_pin(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _fake_binary(tmp_path, monkeypatch, "nmap", 'echo "no numbers here"')
@@ -157,27 +155,36 @@ def _trivy_job(tmp_path: Path) -> JobSpec:
     )
 
 
-def test_require_binary_refuses_missing_binary(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    monkeypatch.setenv("PATH", str(tmp_path))
+def test_require_binary_refuses_missing_binary() -> None:
     with pytest.raises(AdapterUnavailable, match="not installed"):
-        require_binary("trivy", "Trivy is not installed in this worker image")
+        require_binary(
+            "trivy",
+            "Trivy is not installed in this worker image",
+            binary=None,
+            installed=None,
+        )
 
 
-def test_require_binary_returns_path_on_version_match(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    binary = _fake_binary(tmp_path, monkeypatch, "trivy", 'echo "Version: 0.58.0"')
-    assert require_binary("trivy", "Trivy is not installed in this worker image") == binary
+def test_require_binary_returns_path_on_version_match() -> None:
+    assert (
+        require_binary(
+            "trivy",
+            "Trivy is not installed in this worker image",
+            binary="/usr/bin/trivy",
+            installed="0.58.0",
+        )
+        == "/usr/bin/trivy"
+    )
 
 
-def test_require_binary_refuses_wrong_version(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    _fake_binary(tmp_path, monkeypatch, "trivy", 'echo "Version: 0.99.0"')
+def test_require_binary_refuses_wrong_version() -> None:
     with pytest.raises(AdapterUnavailable, match="version mismatch"):
-        require_binary("trivy", "Trivy is not installed in this worker image")
+        require_binary(
+            "trivy",
+            "Trivy is not installed in this worker image",
+            binary="/usr/bin/trivy",
+            installed="0.99.0",
+        )
 
 
 def test_adapter_build_argv_refuses_wrong_version(

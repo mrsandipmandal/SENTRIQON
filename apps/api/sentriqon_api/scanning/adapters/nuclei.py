@@ -29,9 +29,6 @@ class NucleiAdapter(ScannerAdapter):
     asset_types = ("web", "api")
     capabilities = ("passive_scan", "bounded_active_scan")
 
-    def _binary(self) -> str | None:
-        return toolchain_status(self.plugin_id)[0]
-
     def health(self) -> AdapterHealth:
         return binary_health(self.plugin_id, "nuclei not found")
 
@@ -51,12 +48,12 @@ class NucleiAdapter(ScannerAdapter):
         }
 
     def build_argv(self, job: JobSpec, output_path: str) -> list[str]:
-        found = self._binary()
+        found_binary, found_version = toolchain_status(self.plugin_id)
         binary = require_binary(
             self.plugin_id,
             "nuclei is not installed in this worker image",
-            binary=found,
-            installed=toolchain_status(self.plugin_id)[1] if found else None,
+            binary=found_binary,
+            installed=found_version,
         )
         spec = self.prepare_job(job)
         return [

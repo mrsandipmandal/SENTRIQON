@@ -56,9 +56,6 @@ class NmapAdapter(ScannerAdapter):
         "No vulnerability scripts (NSE vuln) run in this phase.",
     )
 
-    def _binary(self) -> str | None:
-        return toolchain_status(self.plugin_id)[0]
-
     def health(self) -> AdapterHealth:
         return binary_health(self.plugin_id, "nmap not found")
 
@@ -106,12 +103,12 @@ class NmapAdapter(ScannerAdapter):
         # Target validation runs before the binary check so a bad scope is
         # refused the same way whether nmap is installed or not.
         targets = self._targets(job, guard)
-        found = self._binary()
+        found_binary, found_version = toolchain_status(self.plugin_id)
         binary = require_binary(
             self.plugin_id,
             "Nmap is not installed in this worker image",
-            binary=found,
-            installed=toolchain_status(self.plugin_id)[1] if found else None,
+            binary=found_binary,
+            installed=found_version,
         )
         ports = ",".join(str(int(p)) for p in job.ports)
         return [
