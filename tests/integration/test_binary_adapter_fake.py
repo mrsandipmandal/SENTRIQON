@@ -348,3 +348,73 @@ def test_sandbox_kills_tool_that_fills_work_during_run(
     # The kill must land during the run: the tool never gets to write
     # its survival marker, and no sleep process lingers from the run.
     assert not (work_dir / "survived.txt").exists()
+
+
+def test_sandbox_chatty_tool_does_not_hang_on_output(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Output over one pipe buffer must not hang the run to its timeout."""
+    if not sandbox_available():
+        pytest.skip("bwrap not available on this host")
+    tool_dir = tmp_path / "tools"
+    tool_dir.mkdir()
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    script = tool_dir / "chatty"
+    script.write_text(
+        "#!/bin/sh\n"
+        "python3 -c \"import sys; sys.stdout.write('x' * 2000000);"
+        ' sys.stdout.flush()"\n'
+        "echo chatty-done\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    result = run_sandboxed(
+        [str(script)],
+        tool_path=script,
+        work_dir=work_dir,
+        timeout=20,
+    )
+    assert result.returncode == 0
+    assert "chatty-done" in result.stdout
+    assert len(result.stdout) > 100000
+
+
+def test_sandbox_refuses_parent_dir_and_second_tool_path_tokens(tmp_path: Path) -> None:
+    """A host path outside the three binds must refuse, not pass through."""
+    from sentriqon_api.scanning.contracts import AdapterUnavailable
+    from sentriqon_api.scanning.sandbox import build_sandbox_argv
+
+    if not sandbox_available():
+        pytest.skip("bwrap not available on this host")
+    tool = tmp_path / "tool"
+    tool.write_text("#!/bin/sh\n", encoding="utf-8")
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    input_dir = tmp_path / "tenant"
+    input_dir.mkdir()
+    input_file = input_dir / "input.txt"
+    input_file.write_text("x\n", encoding="utf-8")
+
+    with pytest.raises(AdapterUnavailable, match="parent directory"):
+        build_sandbox_argv(
+            [str(tool), str(input_dir)],
+            tool_path=tool,
+            work_dir=work_dir,
+            input_path=input_file,
+        )
+    with pytest.raises(AdapterUnavailable, match="argv\\[0\\]"):
+        build_sandbox_argv(
+            [str(tool), str(tool)],
+            tool_path=tool,
+            work_dir=work_dir,
+            input_path=input_file,
+        )
+    # The work directory itself maps to /work, not /work/.
+    argv = build_sandbox_argv(
+        [str(tool), "--report-dir", str(work_dir)],
+        tool_path=tool,
+        work_dir=work_dir,
+        input_path=input_file,
+    )
+    assert argv[-1] == "/work"

@@ -38,7 +38,7 @@
 ## Commands (verified working)
 ```bash
 uv sync                 # deps; lockfile uv.lock
-uv run pytest           # 233 tests; pythonpath = ["apps/api"] (pytest-only!)
+uv run pytest           # 238 tests; pythonpath = ["apps/api"] (pytest-only!)
 uv run ruff check .     # lint  (B008 ignored for fastapi.Depends)
 uv run ruff format --check .   # 129 files already formatted
 uv run mypy apps/api/sentriqon_api   # strict; 73 files
@@ -83,6 +83,8 @@ deferred; `create_all` instead of migrations; workers are processes on this host
 file-based binary adapters (trivy/checkov/semgrep) run under bubblewrap
 (`scanning/sandbox.py`, ADR-0014; refuse by default when `bwrap` is missing,
 `SENTRIQON_SANDBOX_BINARY_TOOLS=0` allows the unsandboxed dev fallback);
+`health()` version probes run under the same sandbox (no input file, no work
+dir, 10s timeout, same 1 GiB cap);
 egress is in-process, not a proxy; YAML OpenAPI and live GraphQL/gRPC
 discovery are not supported yet. Do not silently finalize those.
 
@@ -132,7 +134,7 @@ Read §2.3 (principles), §7.5, §8 (authorization/scope/egress), §9.4 (plugin 
 - Only OpenAPI **JSON**, GraphQL **SDL** and protobuf **source** are parsed. YAML OpenAPI returns `422 invalid_inventory` on purpose; do not "fix" it without adding a parser dependency and an ADR update.
 - `auth_profiles` stores `secret_ref` only. A literal credential is rejected (`422 secret_ref_required`). There is no secret resolver yet, so authenticated scans against a live target cannot run; keep it that way rather than stashing plaintext.
 - WebSocket tests patch `scanning.egress.ip_is_blocked` to reach a loopback fixture server. That seam is **test-only**; loopback stays blocked in production.
-- The `bwrap` sandbox needs the `/lib` and `/lib64` binds (dynamic loader) and a `/bin` symlink (script shebangs). Sandbox bounds (ADR-0014): only the one binary file and the one artifact file bind; 1 GiB memory via `systemd-run` (missing `systemd-run` refuses the run), 500 MiB `/work` workspace killed mid-run when passed, 300s max run (worker revalidation `duration_exceeds_worker_limit`); one scan at a time via `.worker.lock` (`WorkerBusy`). The network tools (zap/nuclei/tls/nmap/schemathesis) refuse in `execute()` (`NetworkToolBlocked`); they need scoped network sandboxing, a separate decision.
+- The `bwrap` sandbox needs the `/lib` and `/lib64` binds (dynamic loader) and a `/bin` symlink (script shebangs). Sandbox bounds (ADR-0014): only the one binary file and the one artifact file bind; 1 GiB memory via `systemd-run` (missing `systemd-run` refuses the run), 500 MiB `/work` workspace killed mid-run when passed, 300s max run (worker revalidation `duration_exceeds_worker_limit`); one scan at a time via `.worker.lock` (`WorkerBusy`). The network tools (zap/nuclei/tls/nmap/schemathesis) refuse in `execute()` (`NetworkToolBlocked`); they need scoped network sandboxing, a separate decision. Version probes (`health()`) use the same sandbox without an input file or work dir; with no `bwrap`/`systemd-run` a probe reports no version (tool shows available with its pin) but a scan still refuses.
 
 ## Delivery constraints
 - **One phase at a time, in order** (§22: 0 Foundation → 10 Commercial Hardening). Phases 1–10 slices are implemented and committed; the remaining Phase 10 exit work (pen-test, restore drills, SSO, Local Agent, RLS) needs §25 decisions and human ops work — do not silently finalize it.

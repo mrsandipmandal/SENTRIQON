@@ -6,10 +6,6 @@ adapter is unavailable unless a ZAP binary is installed in the worker image.
 
 from __future__ import annotations
 
-import json
-import subprocess
-import tempfile
-from pathlib import Path
 from typing import Any
 
 from sentriqon_api.scanning.contracts import (
@@ -80,21 +76,11 @@ class ZapAdapter(ScannerAdapter):
         ]
 
     def execute(self, job: JobSpec, guard: EgressGuard) -> list[RawFinding]:
+        # Guard first, so an out-of-scope target is refused by the guard
+        # before the sandbox block. No run code follows: this tool needs
+        # scoped network sandboxing, a separate decision (ADR-0014).
         guard.check_url(self.prepare_job(job)["target_url"])
         refuse_network_tool(self.plugin_id)
-        with tempfile.TemporaryDirectory(prefix="zap-") as tmp:
-            report_path = str(Path(tmp) / "zap.json")
-            argv = self.build_argv(job, report_path)
-            # argv is a fixed, reviewed list; no shell, no user-controlled flags.
-            subprocess.run(  # noqa: S603
-                argv,
-                check=True,
-                shell=False,
-                timeout=job.max_duration_seconds,
-                capture_output=True,
-            )
-            data = json.loads(Path(report_path).read_text(encoding="utf-8"))
-        return parse_zap_report(data)
 
 
 def parse_zap_report(data: dict[str, Any]) -> list[RawFinding]:

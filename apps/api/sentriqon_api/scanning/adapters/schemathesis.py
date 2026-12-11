@@ -4,9 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-import subprocess
-import tempfile
-from pathlib import Path
 from typing import Any
 
 from sentriqon_api.scanning.contracts import (
@@ -82,20 +79,11 @@ class SchemathesisAdapter(ScannerAdapter):
         ]
 
     def execute(self, job: JobSpec, guard: EgressGuard) -> list[RawFinding]:
+        # Guard first, so an out-of-scope target is refused by the guard
+        # before the sandbox block. No run code follows: this tool needs
+        # scoped network sandboxing, a separate decision (ADR-0014).
         guard.check_url(self.prepare_job(job)["schema_url"])
         refuse_network_tool(self.plugin_id)
-        with tempfile.TemporaryDirectory(prefix="schemathesis-") as tmp:
-            argv = self.build_argv(job, tmp)
-            subprocess.run(  # noqa: S603
-                argv,
-                check=False,  # a failing assertion is a finding, not a crash
-                shell=False,
-                timeout=job.max_duration_seconds,
-                capture_output=True,
-            )
-            report = Path(tmp) / "junit.xml"
-            text = report.read_text(encoding="utf-8") if report.exists() else ""
-        return parse_schemathesis_junit(text, base_url=str(self.prepare_job(job)["schema_url"]))
 
 
 def parse_schemathesis_junit(text: str, *, base_url: str = "") -> list[RawFinding]:

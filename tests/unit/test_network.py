@@ -301,3 +301,27 @@ def test_k6_summary_parser_flags_failures() -> None:
     }
     findings = parse_k6_summary(summary, "https://app.example.test/")
     assert {f.category for f in findings} == {"availability_error_rate", "availability_latency"}
+
+
+def test_network_adapters_refuse_after_guard_without_running() -> None:
+    """Each network tool: guard first, then NetworkToolBlocked, no run."""
+    from sentriqon_api.scanning.adapters.nmap_scan import NmapAdapter
+    from sentriqon_api.scanning.adapters.nuclei import NucleiAdapter
+    from sentriqon_api.scanning.adapters.schemathesis import SchemathesisAdapter
+    from sentriqon_api.scanning.adapters.tls import TlsAdapter
+    from sentriqon_api.scanning.adapters.zap import ZapAdapter
+    from sentriqon_api.scanning.sandbox import NetworkToolBlocked
+
+    job = _job()
+    guard = _guard(hosts=("app.example.test",), ports=(443, 22))
+    adapters = (ZapAdapter(), NucleiAdapter(), TlsAdapter(), SchemathesisAdapter(), NmapAdapter())
+    for adapter in adapters:
+        with pytest.raises(NetworkToolBlocked):
+            adapter.execute(job, guard)
+
+    # Out-of-scope target: the guard refuses first, before the block.
+    bad = _job(hosts=("other.example.test",), url_prefixes=("https://other.example.test/",))
+    adapters = (ZapAdapter(), NucleiAdapter(), TlsAdapter(), SchemathesisAdapter(), NmapAdapter())
+    for adapter in adapters:
+        with pytest.raises(EgressDenied):
+            adapter.execute(bad, guard)

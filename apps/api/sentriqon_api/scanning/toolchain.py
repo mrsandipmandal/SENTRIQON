@@ -12,14 +12,19 @@ A missing binary or a wrong-version binary is reported unavailable by
 loop records a failed ``ToolRun``; it never crashes because a binary is
 absent or wrong.
 
-Health cost: ``health()`` runs the tool's fixed version command once
-(10s timeout in ``_TIMEOUT_SECONDS``). ``GET /adapters`` does not call
+Health cost: ``health()`` runs the tool's fixed version command once,
+sandboxed under ``bwrap`` with the same 1 GiB memory cap as a scan run
+(10s timeout in ``_TIMEOUT_SECONDS``), except on a development host with
+``SENTRIQON_SANDBOX_BINARY_TOOLS=0``. ``GET /adapters`` does not call
 ``health()`` at all. ``GET /plugins`` calls ``health()`` once per adapter.
 When no binary is installed the lookup is a PATH scan with no subprocess.
-When a binary is installed, one version run per health check is the
-price of reporting the real installed version. This is accepted; there is
-no cache, because a cache would hide a tool change during a long-running
-worker process.
+When a binary is installed, one sandboxed version run per health check
+is the price of reporting the real installed version. This is accepted;
+there is no cache, because a cache would hide a tool change during a
+long-running worker process. When the sandbox or the memory cap is
+unavailable, the probe reports no version and the tool stays available
+with its pin, exactly as a binary that prints no version; a scan run
+still refuses in that state, because its execute path needs the sandbox.
 """
 
 from __future__ import annotations
@@ -28,8 +33,11 @@ import re
 import shutil
 import subprocess
 from dataclasses import dataclass
+from pathlib import Path
 
+from sentriqon_api.config import load_settings
 from sentriqon_api.scanning.contracts import AdapterHealth, AdapterUnavailable
+from sentriqon_api.scanning.sandbox import run_sandboxed
 
 _VERSION_RE = re.compile(r"\d+(?:\.\d+){0,3}(?:[-+._A-Za-z0-9]*)?")
 _TIMEOUT_SECONDS = 10
@@ -98,21 +106,31 @@ def _first_version_token(text: str) -> str | None:
 
 
 def installed_version(binary: str, version_args: tuple[str, ...]) -> str | None:
-    """Run the fixed version command on the resolved binary path.
+    """Run the fixed version command on the resolved binary path, sandboxed.
 
-    Returns the first version-looking token, or None when the command fails,
-    times out, or prints nothing version-like. The binary and args come only
-    from the catalog and from PATH resolution, never from a client or scan.
+    Returns the first version-looking token, or None when the command
+    fails, times out, prints nothing version-like, or the sandbox or the
+    memory cap refuses it. The binary and args come only from the catalog and
+    from PATH resolution, never from a client or scan. The probe runs
+    under ``bwrap`` with the same 1 GiB memory cap as a scan run, with
+    only the binary file bound and no network; the timeout stays the
+    plain ``_TIMEOUT_SECONDS`` (10s). On a development host with the
+    sandbox switched off the probe runs directly with the same argv.
+    A refused probe (missing ``bwrap`` or missing ``systemd-run``)
+    returns None, so health reports the tool available with its pin,
+    matching a binary that prints no version; the scan path still
+    refuses such a state in ``execute()``.
     """
+    if not Path(binary).is_file():
+        return None
     try:
-        result = subprocess.run(  # noqa: S603
+        result = run_sandboxed(
             [binary, *version_args],
-            shell=False,
+            tool_path=Path(binary),
             timeout=_TIMEOUT_SECONDS,
-            capture_output=True,
-            text=True,
+            allow_unsandboxed=not load_settings().sandbox_binary_tools,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (AdapterUnavailable, OSError, subprocess.SubprocessError):
         return None
     output = (result.stdout or "") + (result.stderr or "")
     return _first_version_token(output)
@@ -121,8 +139,8 @@ def installed_version(binary: str, version_args: tuple[str, ...]) -> str | None:
 def toolchain_status(plugin_id: str) -> tuple[str | None, str | None]:
     """Return ``(binary_path, installed_version)`` for a cataloged plugin.
 
-    One PATH lookup and at most one version subprocess. Unknown plugin ids
-    and missing binaries return ``(None, None)`` with no subprocess.
+    One PATH lookup and at most one sandboxed version run. Unknown plugin
+    ids and missing binaries return ``(None, None)`` with no run.
     """
     tool = TOOLCHAIN.get(plugin_id)
     if tool is None:
@@ -136,8 +154,10 @@ def toolchain_status(plugin_id: str) -> tuple[str | None, str | None]:
 def binary_health(plugin_id: str, missing_detail: str) -> AdapterHealth:
     """Build AdapterHealth from PATH state and the pinned catalog version.
 
-    Missing binary, or installed version different from the pin, is reported
-    unavailable. Detail text is for operator display only.
+    Missing binary, or installed version different from the pin, is
+    reported unavailable. A refused probe (no version token) still
+    reports available with the pin; a scan run refuses that state.
+    Detail text is for operator display only.
     """
     tool = TOOLCHAIN[plugin_id]
     binary, installed = toolchain_status(plugin_id)
@@ -164,9 +184,9 @@ def require_binary(
 
     Missing binary and wrong-version binary are the same refusal:
     ``AdapterUnavailable``. Callers pass the already-resolved pair from one
-    ``toolchain_status`` call, so a scan pays at most one version subprocess.
-    A binary that prints no version token is used as found, matching
-    ``binary_health``.
+    ``toolchain_status`` call, so a scan pays at most one sandboxed
+    version subprocess. A binary that prints no version token is used
+    as found, matching ``binary_health``.
     """
     if binary is None:
         raise AdapterUnavailable(missing_message)

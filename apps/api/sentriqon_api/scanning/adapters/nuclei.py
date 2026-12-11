@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 import json
-import subprocess
-import tempfile
-from pathlib import Path
 from typing import Any
 
 from sentriqon_api.scanning.contracts import (
@@ -72,21 +69,11 @@ class NucleiAdapter(ScannerAdapter):
         ]
 
     def execute(self, job: JobSpec, guard: EgressGuard) -> list[RawFinding]:
+        # Guard first, so an out-of-scope target is refused by the guard
+        # before the sandbox block. No run code follows: this tool needs
+        # scoped network sandboxing, a separate decision (ADR-0014).
         guard.check_url(self.prepare_job(job)["target_url"])
         refuse_network_tool(self.plugin_id)
-        with tempfile.TemporaryDirectory(prefix="nuclei-") as tmp:
-            output_path = str(Path(tmp) / "nuclei.jsonl")
-            argv = self.build_argv(job, output_path)
-            subprocess.run(  # noqa: S603
-                argv,
-                check=True,
-                shell=False,
-                timeout=job.max_duration_seconds,
-                capture_output=True,
-            )
-            report = Path(output_path)
-            text = report.read_text(encoding="utf-8") if report.exists() else ""
-        return parse_nuclei_jsonl(text)
 
 
 def parse_nuclei_jsonl(text: str) -> list[RawFinding]:
