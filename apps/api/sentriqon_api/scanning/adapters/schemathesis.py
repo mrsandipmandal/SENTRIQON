@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -18,6 +17,7 @@ from sentriqon_api.scanning.contracts import (
     ScannerAdapter,
 )
 from sentriqon_api.scanning.egress import EgressGuard
+from sentriqon_api.scanning.toolchain import binary_health, toolchain_status
 
 _FAILURE_KIND = {
     "failure": "server_error",
@@ -34,16 +34,10 @@ class SchemathesisAdapter(ScannerAdapter):
     capabilities = ("api_schema_testing", "bounded_active_scan")
 
     def _binary(self) -> str | None:
-        return shutil.which("schemathesis") or shutil.which("st")
+        return toolchain_status(self.plugin_id)[0]
 
     def health(self) -> AdapterHealth:
-        binary = self._binary()
-        return AdapterHealth(
-            self.plugin_id,
-            binary is not None,
-            self.version,
-            binary or "schemathesis not found",
-        )
+        return binary_health(self.plugin_id, "schemathesis not found")
 
     def validate_config(self, job: JobSpec) -> None:
         if not job.url_prefixes and not job.hosts:

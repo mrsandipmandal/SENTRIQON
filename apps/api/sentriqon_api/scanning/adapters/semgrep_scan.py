@@ -9,7 +9,6 @@ It never runs a supplied rule path or an arbitrary command from a client.
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -23,6 +22,7 @@ from sentriqon_api.scanning.contracts import (
     ScannerAdapter,
 )
 from sentriqon_api.scanning.egress import EgressGuard
+from sentriqon_api.scanning.toolchain import binary_health, toolchain_status
 
 
 class SemgrepAdapter(ScannerAdapter):
@@ -38,13 +38,10 @@ class SemgrepAdapter(ScannerAdapter):
     )
 
     def _binary(self) -> str | None:
-        return shutil.which("semgrep")
+        return toolchain_status(self.plugin_id)[0]
 
     def health(self) -> AdapterHealth:
-        binary = self._binary()
-        return AdapterHealth(
-            self.plugin_id, binary is not None, self.version, binary or "semgrep not found"
-        )
+        return binary_health(self.plugin_id, "semgrep not found")
 
     def validate_config(self, job: JobSpec) -> None:
         if not job.artifacts:

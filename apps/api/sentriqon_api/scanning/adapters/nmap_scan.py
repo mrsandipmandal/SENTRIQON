@@ -10,7 +10,6 @@ the cap is refused instead of scanned.
 from __future__ import annotations
 
 import ipaddress
-import shutil
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET  # noqa: S314 - nmap output is trusted worker output
@@ -30,6 +29,7 @@ from sentriqon_api.scanning.network import (
     NetworkValidationError,
     expand_network,
 )
+from sentriqon_api.scanning.toolchain import binary_health, toolchain_status
 
 _SEVERITY_BY_PORT = {
     23: "high",
@@ -54,13 +54,10 @@ class NmapAdapter(ScannerAdapter):
     )
 
     def _binary(self) -> str | None:
-        return shutil.which("nmap")
+        return toolchain_status(self.plugin_id)[0]
 
     def health(self) -> AdapterHealth:
-        binary = self._binary()
-        return AdapterHealth(
-            self.plugin_id, binary is not None, self.version, binary or "nmap not found"
-        )
+        return binary_health(self.plugin_id, "nmap not found")
 
     def _targets(self, job: JobSpec, guard: EgressGuard) -> list[str]:
         targets: list[str] = []

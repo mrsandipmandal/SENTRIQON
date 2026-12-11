@@ -7,7 +7,6 @@ findings. Unavailable unless testssl.sh is present in the worker image.
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -21,6 +20,7 @@ from sentriqon_api.scanning.contracts import (
     ScannerAdapter,
 )
 from sentriqon_api.scanning.egress import EgressGuard
+from sentriqon_api.scanning.toolchain import binary_health, toolchain_status
 
 _SEVERITY = {
     "critical": "critical",
@@ -34,18 +34,15 @@ _SEVERITY = {
 class TlsAdapter(ScannerAdapter):
     plugin_id = "tls"
     name = "testssl.sh"
-    version = "3.2"
+    version = "3.2.3"
     asset_types = ("web", "api", "network")
     capabilities = ("tls_configuration",)
 
     def _binary(self) -> str | None:
-        return shutil.which("testssl.sh") or shutil.which("testssl")
+        return toolchain_status(self.plugin_id)[0]
 
     def health(self) -> AdapterHealth:
-        binary = self._binary()
-        return AdapterHealth(
-            self.plugin_id, binary is not None, self.version, binary or "testssl.sh not found"
-        )
+        return binary_health(self.plugin_id, "testssl.sh not found")
 
     def validate_config(self, job: JobSpec) -> None:
         if not job.hosts and not job.url_prefixes:

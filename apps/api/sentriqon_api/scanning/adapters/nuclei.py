@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -17,6 +16,7 @@ from sentriqon_api.scanning.contracts import (
     ScannerAdapter,
 )
 from sentriqon_api.scanning.egress import EgressGuard
+from sentriqon_api.scanning.toolchain import binary_health, toolchain_status
 
 
 class NucleiAdapter(ScannerAdapter):
@@ -27,13 +27,10 @@ class NucleiAdapter(ScannerAdapter):
     capabilities = ("passive_scan", "bounded_active_scan")
 
     def _binary(self) -> str | None:
-        return shutil.which("nuclei")
+        return toolchain_status(self.plugin_id)[0]
 
     def health(self) -> AdapterHealth:
-        binary = self._binary()
-        return AdapterHealth(
-            self.plugin_id, binary is not None, self.version, binary or "nuclei not found"
-        )
+        return binary_health(self.plugin_id, "nuclei not found")
 
     def validate_config(self, job: JobSpec) -> None:
         if not job.url_prefixes and not job.hosts:
