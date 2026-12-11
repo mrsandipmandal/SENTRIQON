@@ -12,12 +12,15 @@ from pathlib import Path
 
 import pytest
 
+from sentriqon_api.scanning.adapters.trivy_scan import TrivyAdapter
+from sentriqon_api.scanning.contracts import AdapterUnavailable, ArtifactRef, JobSpec
 from sentriqon_api.scanning.toolchain import (
     TOOLCHAIN,
     _first_version_token,
     binary_health,
     installed_version,
     pinned_version,
+    require_binary,
     toolchain_status,
 )
 
@@ -122,3 +125,76 @@ def test_version_token_extraction() -> None:
 def test_installed_version_failure_is_none(tmp_path: Path) -> None:
     missing = str(tmp_path / "does-not-exist")
     assert installed_version(missing, ("--version",)) is None
+
+
+def _trivy_job(tmp_path: Path) -> JobSpec:
+    artifact = tmp_path / "src.tar.gz"
+    artifact.write_bytes(b"x")
+    return JobSpec(
+        scan_id="scn_x",
+        tenant_id="ten_x",
+        target_id="tgt_x",
+        profile="artifact_static",
+        environment="lab",
+        hosts=(),
+        url_prefixes=(),
+        ports=(),
+        allowed_test_categories=(),
+        max_requests_per_second=1,
+        max_concurrency=1,
+        max_duration_seconds=60,
+        artifacts=(
+            ArtifactRef(
+                id="art_x",
+                kind="source",
+                filename="src.tar.gz",
+                sha256="0" * 64,
+                size_bytes=1,
+                media_type="application/octet-stream",
+                path=str(artifact),
+            ),
+        ),
+    )
+
+
+def test_require_binary_refuses_missing_binary(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(AdapterUnavailable, match="not installed"):
+        require_binary("trivy", "Trivy is not installed in this worker image")
+
+
+def test_require_binary_returns_path_on_version_match(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    binary = _fake_binary(tmp_path, monkeypatch, "trivy", 'echo "Version: 0.58.0"')
+    assert require_binary("trivy", "Trivy is not installed in this worker image") == binary
+
+
+def test_require_binary_refuses_wrong_version(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _fake_binary(tmp_path, monkeypatch, "trivy", 'echo "Version: 0.99.0"')
+    with pytest.raises(AdapterUnavailable, match="version mismatch"):
+        require_binary("trivy", "Trivy is not installed in this worker image")
+
+
+def test_adapter_build_argv_refuses_wrong_version(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Scan-time path: the worker calls build_argv via execute(). A wrong
+    # version must refuse here, the same as a missing binary.
+    _fake_binary(tmp_path, monkeypatch, "trivy", 'echo "Version: 0.99.0"')
+    adapter = TrivyAdapter()
+    with pytest.raises(AdapterUnavailable, match="version mismatch"):
+        adapter.build_argv(_trivy_job(tmp_path), str(tmp_path / "trivy.json"))
+
+
+def test_adapter_build_argv_refuses_missing_binary(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+    adapter = TrivyAdapter()
+    with pytest.raises(AdapterUnavailable, match="not installed"):
+        adapter.build_argv(_trivy_job(tmp_path), str(tmp_path / "trivy.json"))

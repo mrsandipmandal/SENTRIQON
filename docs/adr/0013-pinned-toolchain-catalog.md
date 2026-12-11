@@ -29,14 +29,17 @@ worker image must install (spec §9.2, §18.2, §20).
    PATH by `shutil.which`, run with `shell=False` and a 10 second timeout.
    Only the first version-looking token (max 64 chars) is kept. A failing,
    hanging, or silent binary returns `None`, never an exception.
-4. Adapters resolve the binary through `toolchain_status(plugin_id)` instead
-   of their own `shutil.which` list, so PATH names live in one place only.
+4. Adapters resolve the binary through `toolchain.require_binary(...)`
+   instead of their own `shutil.which` list, so PATH names live in one
+   place only. The same helper backs `toolchain_status` for `health()`.
 5. `availability` is deliberately NOT in the catalog yet: it does not run k6
    (plan only, §5.12), so there is no binary to pin. Add it when the bounded
    runner lands.
-6. A mismatched version is treated as unavailable at planning time, and
-   `build_argv` still raises `AdapterUnavailable` when no binary is found
-   at run time. The scan loop records a failed `ToolRun`; it never crashes.
+6. A mismatched version is refused at run time, the same as a missing
+   binary: `require_binary` raises `AdapterUnavailable` for both, so
+   `build_argv` (and therefore `execute`) never runs a wrong-version
+   binary. `health()` reports the same state for planning. The scan loop
+   records a failed `ToolRun`; it never crashes.
 
 ## Consequences
 
