@@ -33,15 +33,15 @@
   lifecycle, assignment, remediation and retest records plus SARIF/CSV/HTML/JSON
   reports; Phase 10 per-tenant monthly scan quota at the start gate and API-key
   rotation/revocation. MCP is contracts only (no MCP server). See
-  `docs/adr/0006`–`docs/adr/0012` and `docs/data-model/README.md`.
+  `docs/adr/0006`–`docs/adr/0014` and `docs/data-model/README.md`.
 
 ## Commands (verified working)
 ```bash
 uv sync                 # deps; lockfile uv.lock
-uv run pytest           # 214 tests; pythonpath = ["apps/api"] (pytest-only!)
+uv run pytest           # 233 tests; pythonpath = ["apps/api"] (pytest-only!)
 uv run ruff check .     # lint  (B008 ignored for fastapi.Depends)
-uv run ruff format --check .   # 123 files already formatted
-uv run mypy apps/api/sentriqon_api   # strict; 71 files
+uv run ruff format --check .   # 129 files already formatted
+uv run mypy apps/api/sentriqon_api   # strict; 73 files
 
 uv run uvicorn --app-dir apps/api sentriqon_api.main:app --reload
 uv run python scripts/run_worker.py --once        # drain queued scans
@@ -78,9 +78,12 @@ Storage/auth decisions are in `docs/adr/0003-phase1-auth-and-storage.md`, the
 scanning/egress decisions in `docs/adr/0004-phase2-scanning-and-egress.md`,
 the contract-driven API/WebSocket decisions in
 `docs/adr/0005-phase3-api-and-websocket.md`, and the later phase slices in
-`docs/adr/0006`–`0012`: API keys (salted PBKDF2) now, OIDC and PostgreSQL RLS
-deferred; `create_all` instead of migrations; workers are processes, not
-sandboxes; egress is in-process, not a proxy; YAML OpenAPI and live GraphQL/gRPC
+`docs/adr/0006`–`0014`: API keys (salted PBKDF2) now, OIDC and PostgreSQL RLS
+deferred; `create_all` instead of migrations; workers are processes on this host, and the
+file-based binary adapters (trivy/checkov/semgrep) run under bubblewrap
+(`scanning/sandbox.py`, ADR-0014; refuse by default when `bwrap` is missing,
+`SENTRIQON_SANDBOX_BINARY_TOOLS=0` allows the unsandboxed dev fallback);
+egress is in-process, not a proxy; YAML OpenAPI and live GraphQL/gRPC
 discovery are not supported yet. Do not silently finalize those.
 
 ## Non-negotiable safety invariants
@@ -129,6 +132,7 @@ Read §2.3 (principles), §7.5, §8 (authorization/scope/egress), §9.4 (plugin 
 - Only OpenAPI **JSON**, GraphQL **SDL** and protobuf **source** are parsed. YAML OpenAPI returns `422 invalid_inventory` on purpose; do not "fix" it without adding a parser dependency and an ADR update.
 - `auth_profiles` stores `secret_ref` only. A literal credential is rejected (`422 secret_ref_required`). There is no secret resolver yet, so authenticated scans against a live target cannot run; keep it that way rather than stashing plaintext.
 - WebSocket tests patch `scanning.egress.ip_is_blocked` to reach a loopback fixture server. That seam is **test-only**; loopback stays blocked in production.
+- The `bwrap` sandbox needs the `/lib` and `/lib64` binds (dynamic loader) and a `/bin` symlink (script shebangs). Sandbox bounds (ADR-0014): only the one binary file and the one artifact file bind; 1 GiB memory via `systemd-run` (missing `systemd-run` refuses the run), 500 MiB `/work` workspace killed mid-run when passed, 300s max run (worker revalidation `duration_exceeds_worker_limit`); one scan at a time via `.worker.lock` (`WorkerBusy`). The network tools (zap/nuclei/tls/nmap/schemathesis) refuse in `execute()` (`NetworkToolBlocked`); they need scoped network sandboxing, a separate decision.
 
 ## Delivery constraints
 - **One phase at a time, in order** (§22: 0 Foundation → 10 Commercial Hardening). Phases 1–10 slices are implemented and committed; the remaining Phase 10 exit work (pen-test, restore drills, SSO, Local Agent, RLS) needs §25 decisions and human ops work — do not silently finalize it.

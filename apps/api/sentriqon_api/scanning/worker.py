@@ -7,6 +7,10 @@ findings, and records tool provenance.
 
 from __future__ import annotations
 
+import errno
+import fcntl
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from sqlalchemy import select
@@ -39,10 +43,46 @@ from sentriqon_api.scanning.registry import (
     DEFAULT_WEB_ADAPTERS,
     get_adapter,
 )
+from sentriqon_api.scanning.sandbox import MAX_RUN_SECONDS
 from sentriqon_api.services import approvals, audit, inventory, scopes, targets
 from sentriqon_api.services import artifacts as artifacts_service
 
 _TERMINAL = frozenset({"completed", "failed", "cancelled"})
+
+
+_BINARY_SCAN_ADAPTERS = frozenset({"trivy", "checkov", "semgrep"})
+
+
+class WorkerBusy(RuntimeError):
+    """Another scan already holds the single-scan worker lock."""
+
+
+@contextmanager
+def _single_scan_lock() -> Iterator[None]:
+    """Hold an exclusive flock so this host runs one scan at a time.
+
+    The lock file lives beside the artifacts (``.worker.lock``). A second
+    worker process that cannot take the lock raises ``WorkerBusy`` and
+    leaves its scan queued; a scan run through ``run_scan`` directly
+    (single call) still takes the lock for its duration.
+    """
+    root = Path(load_settings().artifacts_dir).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    lock_path = root / ".worker.lock"
+    handle = lock_path.open("a+")
+    try:
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno in {errno.EAGAIN, errno.EACCES}:
+                raise WorkerBusy("another scan is already running on this worker") from exc
+            raise
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    finally:
+        handle.close()
 
 
 def _load(
@@ -169,6 +209,10 @@ def _revalidate(
         problems.append("auth_profile_missing")
     if _needs_artifacts(plan) and not plan.artifact_ids:
         problems.append("artifact_missing")
+    if _BINARY_SCAN_ADAPTERS & set(plan.adapter_ids or []) and (
+        int(scope.max_duration_seconds) > MAX_RUN_SECONDS
+    ):
+        problems.append("duration_exceeds_worker_limit")
     if plan.profile == "availability_controlled":
         # §5.12/§8.4: load needs its own written approval and a hard budget.
         # The scope row already carries rate, concurrency and duration, but
@@ -201,7 +245,30 @@ def run_scan(
 
     ``guard`` may be injected by tests to supply a deterministic resolver; in
     production it is always derived from the scope.
+
+    One scan runs at a time on this host: the body holds the worker lock
+    (``WorkerBusy`` when another worker already holds it, scan stays queued).
     """
+    with _single_scan_lock():
+        return _run_scan_locked(
+            session,
+            tenant_id=tenant_id,
+            scan_id=scan_id,
+            adapter_ids=adapter_ids,
+            actor=actor,
+            guard=guard,
+        )
+
+
+def _run_scan_locked(
+    session: Session,
+    *,
+    tenant_id: str,
+    scan_id: str,
+    adapter_ids: list[str] | None = None,
+    actor: str = "worker",
+    guard: EgressGuard | None = None,
+) -> Scan:
     scan, plan, scope, target = _load(session, tenant_id=tenant_id, scan_id=scan_id)
     if scan.status in _TERMINAL or scan.status == "running":
         return scan
@@ -360,12 +427,22 @@ def run_scan(
 
 
 def run_queued(session: Session, *, limit: int = 10, actor: str = "worker") -> list[Scan]:
-    """Process up to ``limit`` queued scans across tenants (worker process)."""
+    """Process up to ``limit`` queued scans across tenants, one at a time.
+
+    Stops at the first ``WorkerBusy``: the other worker keeps its scan and
+    the rest stay queued for the next drain.
+    """
     queued = list(
         session.scalars(
             select(Scan).where(Scan.status == "queued").order_by(Scan.created_at).limit(limit)
         )
     )
-    return [
-        run_scan(session, tenant_id=scan.tenant_id, scan_id=scan.id, actor=actor) for scan in queued
-    ]
+    processed: list[Scan] = []
+    for scan in queued:
+        try:
+            processed.append(
+                run_scan(session, tenant_id=scan.tenant_id, scan_id=scan.id, actor=actor)
+            )
+        except WorkerBusy:
+            break
+    return processed

@@ -20,6 +20,7 @@ class Settings:
     environment: str
     artifacts_dir: str
     max_artifact_bytes: int
+    sandbox_binary_tools: bool
 
 
 def load_settings() -> Settings:
@@ -28,4 +29,6 @@ def load_settings() -> Settings:
         environment=os.getenv("SENTRIQON_ENVIRONMENT", "development"),
         artifacts_dir=os.getenv("SENTRIQON_ARTIFACT_DIR", "./artifacts"),
         max_artifact_bytes=int(os.getenv("SENTRIQON_MAX_ARTIFACT_BYTES", str(200 * 1024 * 1024))),
+        sandbox_binary_tools=os.getenv("SENTRIQON_SANDBOX_BINARY_TOOLS", "1")
+        not in {"0", "false", "False"},
     )

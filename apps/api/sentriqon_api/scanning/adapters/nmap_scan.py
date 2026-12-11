@@ -28,6 +28,7 @@ from sentriqon_api.scanning.network import (
     NetworkValidationError,
     expand_network,
 )
+from sentriqon_api.scanning.sandbox import refuse_network_tool
 from sentriqon_api.scanning.toolchain import (
     binary_health,
     require_binary,
@@ -126,6 +127,9 @@ class NmapAdapter(ScannerAdapter):
         ]
 
     def execute(self, job: JobSpec, guard: EgressGuard) -> list[RawFinding]:
+        # Scope check first: build_argv re-checks every target with the guard.
+        self.build_argv(job, guard, "/dev/null")
+        refuse_network_tool(self.plugin_id)
         with tempfile.TemporaryDirectory(prefix="nmap-") as tmp:
             report_path = str(Path(tmp) / "nmap.xml")
             argv = self.build_argv(job, guard, report_path)

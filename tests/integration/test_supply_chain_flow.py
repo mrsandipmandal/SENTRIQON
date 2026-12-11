@@ -88,7 +88,7 @@ def _ready(
         allowed_test_categories=[],
         max_requests_per_second=10,
         max_concurrency=5,
-        max_duration_seconds=600,
+        max_duration_seconds=300,
         approver_id="lead",
         expires_at=_future(),
     )

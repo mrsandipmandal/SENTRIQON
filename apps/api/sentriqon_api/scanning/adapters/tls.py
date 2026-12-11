@@ -19,6 +19,7 @@ from sentriqon_api.scanning.contracts import (
     ScannerAdapter,
 )
 from sentriqon_api.scanning.egress import EgressGuard
+from sentriqon_api.scanning.sandbox import refuse_network_tool
 from sentriqon_api.scanning.toolchain import (
     binary_health,
     require_binary,
@@ -74,6 +75,7 @@ class TlsAdapter(ScannerAdapter):
     def execute(self, job: JobSpec, guard: EgressGuard) -> list[RawFinding]:
         target = str(self.prepare_job(job)["target"])
         guard.check_url(f"https://{target}")
+        refuse_network_tool(self.plugin_id)
         with tempfile.TemporaryDirectory(prefix="tls-") as tmp:
             report_path = str(Path(tmp) / "tls.json")
             argv = self.build_argv(job, report_path)
