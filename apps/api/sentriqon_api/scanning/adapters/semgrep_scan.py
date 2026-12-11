@@ -40,9 +40,6 @@ class SemgrepAdapter(ScannerAdapter):
         "No supplied rule, script, or build command runs.",
     )
 
-    def _binary(self) -> str | None:
-        return toolchain_status(self.plugin_id)[0]
-
     def health(self) -> AdapterHealth:
         return binary_health(self.plugin_id, "semgrep not found")
 
@@ -58,12 +55,12 @@ class SemgrepAdapter(ScannerAdapter):
         }
 
     def build_argv(self, job: JobSpec, report_path: str) -> list[str]:
-        found = self._binary()
+        found_binary, found_version = toolchain_status(self.plugin_id)
         binary = require_binary(
             self.plugin_id,
             "Semgrep is not installed in this worker image",
-            binary=found,
-            installed=toolchain_status(self.plugin_id)[1] if found else None,
+            binary=found_binary,
+            installed=found_version,
         )
         if not job.artifacts:
             raise ValueError("Semgrep requires at least one uploaded artifact")

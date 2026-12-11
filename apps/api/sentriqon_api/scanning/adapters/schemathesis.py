@@ -36,9 +36,6 @@ class SchemathesisAdapter(ScannerAdapter):
     asset_types = ("api", "web")
     capabilities = ("api_schema_testing", "bounded_active_scan")
 
-    def _binary(self) -> str | None:
-        return toolchain_status(self.plugin_id)[0]
-
     def health(self) -> AdapterHealth:
         return binary_health(self.plugin_id, "schemathesis not found")
 
@@ -58,12 +55,12 @@ class SchemathesisAdapter(ScannerAdapter):
         }
 
     def build_argv(self, job: JobSpec, report_path: str) -> list[str]:
-        found = self._binary()
+        found_binary, found_version = toolchain_status(self.plugin_id)
         binary = require_binary(
             self.plugin_id,
             "schemathesis is not installed in this worker image",
-            binary=found,
-            installed=toolchain_status(self.plugin_id)[1] if found else None,
+            binary=found_binary,
+            installed=found_version,
         )
         spec = self.prepare_job(job)
         return [

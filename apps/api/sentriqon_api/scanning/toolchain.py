@@ -2,14 +2,24 @@
 
 This is the single place that records which upstream binary each adapter
 needs, which version the worker image must install, and which command names
-are acceptable on PATH. ``health()`` on an adapter reports the *installed*
-version found on PATH; the adapter's own ``version`` stays the pinned
-expected version. Version output is tool-controlled text, so it is kept
-short and does not go anywhere near a shell command.
+are acceptable on PATH. ``health()`` reports the *installed* version found
+on PATH; an adapter's ``version`` stays the pinned expected version.
+Version output is tool-controlled text, so it is kept short and never goes
+near a shell command.
 
-A tool that is missing or reports the wrong version is simply reported
-unavailable during planning and refused with ``AdapterUnavailable`` at run
-time. The scan loop never crashes because a binary is absent.
+A missing binary or a wrong-version binary is reported unavailable by
+``health()`` and refused with ``AdapterUnavailable`` at run time. The scan
+loop records a failed ``ToolRun``; it never crashes because a binary is
+absent or wrong.
+
+Health cost: ``health()`` runs the tool's fixed version command once
+(10s timeout in ``_TIMEOUT_SECONDS``). ``GET /adapters`` does not call
+``health()`` at all. ``GET /plugins`` calls ``health()`` once per adapter.
+When no binary is installed the lookup is a PATH scan with no subprocess.
+When a binary is installed, one version run per health check is the
+price of reporting the real installed version. This is accepted; there is
+no cache, because a cache would hide a tool change during a long-running
+worker process.
 """
 
 from __future__ import annotations
@@ -29,7 +39,6 @@ _TIMEOUT_SECONDS = 10
 class ToolchainTool:
     """One pinned upstream tool and its PATH command name(s)."""
 
-    plugin_id: str
     binary_names: tuple[str, ...]
     pinned_version: str
     version_args: tuple[str, ...]
@@ -37,62 +46,50 @@ class ToolchainTool:
 
 #: Catalog of binary-dependent adapters. "latest" is never allowed; a new
 #: version needs a code review, a parser check, and a catalog update here.
+#: The dict key is the plugin_id; adapters must match it (tested).
 TOOLCHAIN: dict[str, ToolchainTool] = {
     "tls": ToolchainTool(
-        plugin_id="tls",
         binary_names=("testssl.sh", "testssl"),
         pinned_version="3.2.3",
         version_args=("--version",),
     ),
     "nmap": ToolchainTool(
-        plugin_id="nmap",
         binary_names=("nmap",),
         pinned_version="7.95",
         version_args=("--version",),
     ),
     "schemathesis": ToolchainTool(
-        plugin_id="schemathesis",
         binary_names=("schemathesis", "st"),
         pinned_version="3.39.0",
-        # schemathesis has no --version flag; `schemathesis --help` prints it.
+        # schemathesis has no --version flag; `schemathesis run --help` prints it.
         version_args=("run", "--help"),
     ),
     "trivy": ToolchainTool(
-        plugin_id="trivy",
         binary_names=("trivy",),
         pinned_version="0.58.0",
         version_args=("--version",),
     ),
     "checkov": ToolchainTool(
-        plugin_id="checkov",
         binary_names=("checkov",),
         pinned_version="3.2.0",
         version_args=("--version",),
     ),
     "semgrep": ToolchainTool(
-        plugin_id="semgrep",
         binary_names=("semgrep",),
         pinned_version="1.80.0",
         version_args=("--version",),
     ),
     "zap": ToolchainTool(
-        plugin_id="zap",
         binary_names=("zap-baseline.py", "zap.sh"),
         pinned_version="2.15.0",
         version_args=("--version",),
     ),
     "nuclei": ToolchainTool(
-        plugin_id="nuclei",
         binary_names=("nuclei",),
         pinned_version="3.3.0",
         version_args=("--version",),
     ),
 }
-
-
-def find_binary(names: tuple[str, ...]) -> str | None:
-    """First command name found on PATH, or None."""
-    return next((path for name in names if (path := shutil.which(name))), None)
 
 
 def _first_version_token(text: str) -> str | None:
@@ -124,21 +121,16 @@ def installed_version(binary: str, version_args: tuple[str, ...]) -> str | None:
 def toolchain_status(plugin_id: str) -> tuple[str | None, str | None]:
     """Return ``(binary_path, installed_version)`` for a cataloged plugin.
 
-    Unknown plugin ids return ``(None, None)``: an adapter with no upstream
-    binary (offline/static) is always available and never needs this check.
+    One PATH lookup and at most one version subprocess. Unknown plugin ids
+    and missing binaries return ``(None, None)`` with no subprocess.
     """
     tool = TOOLCHAIN.get(plugin_id)
     if tool is None:
         return None, None
-    binary = find_binary(tool.binary_names)
+    binary = next((p for n in tool.binary_names if (p := shutil.which(n))), None)
     if binary is None:
         return None, None
     return binary, installed_version(binary, tool.version_args)
-
-
-def pinned_version(plugin_id: str) -> str | None:
-    tool = TOOLCHAIN.get(plugin_id)
-    return tool.pinned_version if tool is not None else None
 
 
 def binary_health(plugin_id: str, missing_detail: str) -> AdapterHealth:
@@ -147,51 +139,40 @@ def binary_health(plugin_id: str, missing_detail: str) -> AdapterHealth:
     Missing binary, or installed version different from the pin, is reported
     unavailable. Detail text is for operator display only.
     """
+    tool = TOOLCHAIN[plugin_id]
     binary, installed = toolchain_status(plugin_id)
-    expected = pinned_version(plugin_id) or "unknown"
     if binary is None:
-        return AdapterHealth(plugin_id, False, expected, missing_detail)
-    if installed is not None and installed != expected:
+        return AdapterHealth(plugin_id, False, tool.pinned_version, missing_detail)
+    if installed is not None and installed != tool.pinned_version:
         return AdapterHealth(
             plugin_id,
             False,
             installed,
-            f"expected {expected}, found {installed} ({binary})",
+            f"expected {tool.pinned_version}, found {installed} ({binary})",
         )
-    return AdapterHealth(plugin_id, True, installed or expected, binary)
+    return AdapterHealth(plugin_id, True, installed or tool.pinned_version, binary)
 
 
 def require_binary(
     plugin_id: str,
     missing_message: str,
-    mismatch_message: str | None = None,
-    binary: str | None = None,
-    installed: str | None = None,
+    *,
+    binary: str | None,
+    installed: str | None,
 ) -> str:
-    """Resolve the binary path for a scan run, or refuse the run.
+    """Return the binary path for a scan run, or refuse the run.
 
     Missing binary and wrong-version binary are the same refusal:
-    ``AdapterUnavailable``. A binary that prints no version token is used
-    as found, matching ``binary_health``; the version command is advisory
-    when it cannot be read. Callers raise their own message text so the
-    existing error strings stay stable.
-
-    ``binary`` and ``installed`` may be passed by adapters that already
-    resolved them (for example through their own ``_binary()`` seam in
-    tests); when omitted they are looked up in the catalog.
+    ``AdapterUnavailable``. Callers pass the already-resolved pair from one
+    ``toolchain_status`` call, so a scan pays at most one version subprocess.
+    A binary that prints no version token is used as found, matching
+    ``binary_health``.
     """
-    if binary is None or installed is None:
-        found_binary, found_installed = toolchain_status(plugin_id)
-        if binary is None:
-            binary = found_binary
-        if installed is None:
-            installed = found_installed
-    expected = pinned_version(plugin_id)
     if binary is None:
         raise AdapterUnavailable(missing_message)
-    if installed is not None and expected is not None and installed != expected:
-        message = mismatch_message or (
+    expected = TOOLCHAIN[plugin_id].pinned_version
+    if installed is not None and installed != expected:
+        raise AdapterUnavailable(
             f"{plugin_id} version mismatch: expected {expected}, found {installed}"
         )
-        raise AdapterUnavailable(message)
     return binary

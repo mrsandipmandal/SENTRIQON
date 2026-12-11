@@ -270,14 +270,19 @@ def test_trivy_argv_is_fixed_and_binary_free_errors_are_clean(
     adapter = TrivyAdapter()
     data = _zip({"src/app.py": "x = 1\n"})
     artifact = _ref(tmp_path, "source", "source.zip", data)
-    monkeypatch.setattr(adapter, "_binary", lambda: "/usr/bin/trivy")
+    monkeypatch.setattr(
+        "sentriqon_api.scanning.adapters.trivy_scan.toolchain_status",
+        lambda pid: ("/usr/bin/trivy", "0.58.0"),
+    )
     argv = adapter.build_argv(_job((artifact,)), "/tmp/trivy.json")
     assert argv[1] == "fs"
     assert "--scanners" in argv
     assert argv[-1] == artifact.path
     assert "shell" not in argv
 
-    monkeypatch.setattr(adapter, "_binary", lambda: None)
+    monkeypatch.setattr(
+        "sentriqon_api.scanning.adapters.trivy_scan.toolchain_status", lambda pid: (None, None)
+    )
     with pytest.raises(AdapterUnavailable):
         adapter.build_argv(_job((artifact,)), "/tmp/trivy.json")
 

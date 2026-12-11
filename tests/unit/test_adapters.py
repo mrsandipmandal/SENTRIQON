@@ -47,7 +47,10 @@ def test_registry_lists_builtin_adapters() -> None:
 
 
 def test_zap_argv_is_an_argument_list(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(ZapAdapter, "_binary", lambda self: "/opt/zap/zap-baseline.py")
+    monkeypatch.setattr(
+        "sentriqon_api.scanning.adapters.zap.toolchain_status",
+        lambda pid: ("/opt/zap/zap-baseline.py", "2.15.0"),
+    )
 
     argv = ZapAdapter().build_argv(job(), "/tmp/report.json")
 
@@ -58,15 +61,21 @@ def test_zap_argv_is_an_argument_list(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_zap_unavailable_without_binary(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(ZapAdapter, "_binary", lambda self: None)
+    monkeypatch.setattr(
+        "sentriqon_api.scanning.adapters.zap.toolchain_status", lambda pid: (None, None)
+    )
 
+    # health() resolves through the catalog, not the module seam; PATH has no zap here.
     assert ZapAdapter().health().available is False
     with pytest.raises(AdapterUnavailable):
         ZapAdapter().build_argv(job(), "/tmp/r.json")
 
 
 def test_nuclei_argv_honours_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(NucleiAdapter, "_binary", lambda self: "/usr/local/bin/nuclei")
+    monkeypatch.setattr(
+        "sentriqon_api.scanning.adapters.nuclei.toolchain_status",
+        lambda pid: ("/usr/local/bin/nuclei", "3.3.0"),
+    )
 
     argv = NucleiAdapter().build_argv(job(), "/tmp/n.jsonl")
 
@@ -77,7 +86,10 @@ def test_nuclei_argv_honours_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None
 def test_tls_argv_pins_host_and_port(monkeypatch: pytest.MonkeyPatch) -> None:
     from sentriqon_api.scanning.adapters.tls import TlsAdapter
 
-    monkeypatch.setattr(TlsAdapter, "_binary", lambda self: "/opt/testssl.sh")
+    monkeypatch.setattr(
+        "sentriqon_api.scanning.adapters.tls.toolchain_status",
+        lambda pid: ("/opt/testssl.sh", "3.2.3"),
+    )
 
     argv = TlsAdapter().build_argv(job(), "/tmp/tls.json")
 

@@ -216,7 +216,10 @@ def test_network_inventory_skips_excluded_cidr() -> None:
 
 def test_nmap_argv_is_fixed_and_scoped(monkeypatch: pytest.MonkeyPatch) -> None:
     adapter = NmapAdapter()
-    monkeypatch.setattr(adapter, "_binary", lambda: "/usr/bin/nmap")
+    monkeypatch.setattr(
+        "sentriqon_api.scanning.adapters.nmap_scan.toolchain_status",
+        lambda pid: ("/usr/bin/nmap", "7.95"),
+    )
     guard = _guard(hosts=("app.example.test",), ports=(443,))
     argv = adapter.build_argv(_job(), guard, "/tmp/nmap.xml")
     assert argv[0].endswith("nmap")

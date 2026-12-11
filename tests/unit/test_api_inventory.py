@@ -375,7 +375,9 @@ def test_ws_adapter_flags_documented_denial_returning_data(loopback_everywhere: 
 def test_schemathesis_is_unavailable_without_binary(monkeypatch: pytest.MonkeyPatch) -> None:
     from sentriqon_api.scanning.adapters.schemathesis import SchemathesisAdapter
 
-    monkeypatch.setattr(SchemathesisAdapter, "_binary", lambda self: None)
+    monkeypatch.setattr(
+        "sentriqon_api.scanning.adapters.schemathesis.toolchain_status", lambda pid: (None, None)
+    )
 
     assert SchemathesisAdapter().health().available is False
     with pytest.raises(AdapterUnavailable):
