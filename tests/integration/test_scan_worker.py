@@ -150,7 +150,7 @@ def test_worker_marks_scan_failed_when_adapter_missing(
         run = session.scalar(select(ToolRun).where(ToolRun.scan_id == scan_id))
         assert run is not None
         assert run.status == "failed"
-        assert "AdapterUnavailable" in (run.error or "") or "not installed" in (run.error or "")
+        assert "NetworkToolBlocked" in (run.error or "") or "not installed" in (run.error or "")
 
 
 def test_worker_refuses_scan_whose_approval_lapsed(

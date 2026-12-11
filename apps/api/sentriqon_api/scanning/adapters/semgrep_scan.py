@@ -9,11 +9,11 @@ It never runs a supplied rule path or an arbitrary command from a client.
 from __future__ import annotations
 
 import json
-import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any
 
+from sentriqon_api.config import load_settings
 from sentriqon_api.scanning.contracts import (
     AdapterHealth,
     JobSpec,
@@ -21,6 +21,7 @@ from sentriqon_api.scanning.contracts import (
     ScannerAdapter,
 )
 from sentriqon_api.scanning.egress import EgressGuard
+from sentriqon_api.scanning.sandbox import run_sandboxed
 from sentriqon_api.scanning.toolchain import (
     binary_health,
     require_binary,
@@ -82,13 +83,16 @@ class SemgrepAdapter(ScannerAdapter):
         with tempfile.TemporaryDirectory(prefix="semgrep-") as tmp:
             report_path = str(Path(tmp) / "semgrep.json")
             argv = self.build_argv(job, report_path)
-            subprocess.run(  # noqa: S603
+            result = run_sandboxed(
                 argv,
-                check=True,
-                shell=False,
+                tool_path=Path(argv[0]),
+                work_dir=Path(tmp),
+                input_path=Path(job.artifacts[0].path),
                 timeout=job.max_duration_seconds,
-                capture_output=True,
+                allow_unsandboxed=not load_settings().sandbox_binary_tools,
             )
+            if result.returncode != 0:
+                raise RuntimeError(f"tool exited {result.returncode}: {result.stderr[:500]}")
             data = json.loads(Path(report_path).read_text(encoding="utf-8"))
         return parse_semgrep_report(data)
 
