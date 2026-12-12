@@ -19,8 +19,10 @@ production readiness (ADR-0018 stands for that).
 
 ## Owner decisions (§25), 2026-12-12
 
-1. **License: AGPLv3.** The `LICENSE` file is the official GNU AGPLv3
+1. **License: AGPLv3.** The `LICENSE` file was the official GNU AGPLv3
    text (sha256 `0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0`).
+   The owner removed the file in commit `269e20d`. The project has no
+   `LICENSE` file now. The choice needs a new owner decision.
    Tool licences stay upstream's own (ZAP Apache-2.0, Nuclei MIT,
    Nmap NPSL, testssl GPLv2, Schemathesis MIT, Semgrep LGPL-2.1 CE);
    they bind separately from this project's licence.

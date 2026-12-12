@@ -25,7 +25,7 @@ run.
 
 | # | Decision | Owner answer | Status |
 |---|---|---|---|
-| 1 | License | GPLv3 / AGPLv3; `LICENSE` is AGPLv3 | Done |
+| 1 | License | GPLv3 / AGPLv3 chosen; file removed in `269e20d` | Blocked on owner: no `LICENSE` file now |
 | 2 | Deployment | As MCP (stdio shape) | Done |
 | 3 | AI provider | `na` (none wired) | Done |
 | 4 | Identity provider | `na` (none; API key stays) | Done; SSO dropped |

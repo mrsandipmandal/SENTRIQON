@@ -152,4 +152,5 @@ fixtures only; none contact a third-party target.
 
 ## License
 
-AGPLv3 (owner decision, ADR-0020). See `LICENSE`.
+AGPLv3 was chosen (ADR-0020). The owner removed the `LICENSE` file
+(commit `269e20d`). The project has no `LICENSE` file now.
