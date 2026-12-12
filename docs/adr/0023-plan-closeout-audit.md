@@ -68,7 +68,7 @@ No step is open.
 | Billing: invoice, payment | Done (ledger only) | `services/billing.py` + routes + tests. Blocker for real charges: owner picks a payment provider; no card is charged here |
 | Per-minute rate limit | Done | `services/rate_limit.py`; routes + tests |
 | Pen-test of Sentriqon | Blocked on owner | Needs independent human tester. Not run; not claimed |
-| Restore drill | Done (SQLite and PostgreSQL) | SQLite: dump -> empty DB -> row read back. PostgreSQL: `pg_dump -F c` -> `pg_restore` exit 0 -> tenant row and stamp `b7c1d9e2a450` read back, run 2026-12-12 on disposable instance port 55432. `/healthz` and artifact-hash checks still need a live API run |
+| Restore drill | Done (SQLite + PostgreSQL, incl. live API) | SQLite: dump -> empty DB -> row read back. PostgreSQL basic restore (`pg_restore` exit 0, stamp `b7c1d9e2a450`) run 2026-12-12. **Live proof** 2026-12-12 on disposable PG port 55432: seeded tenant `ten_406851defb7b0524`, artifact `art_d371bfe970467e0a` sha256 `0f06e3311c82e421fc32f8863388bf367314ae8527825b15325bccf611e04ec6` via `ingest_artifact`; `pg_dump -F c` + artifact tar; restored DB `sentriqon_drill2_dst` + artifacts_dst; `GET /healthz` 200 `{"status":"ok","version":"0.0.0"}` twice; authenticated `GET /tenant/quota` 200 for seeded tenant; post-restore `read_artifact` sha256 == DB sha256, match=True |
 
 ## Phase 5 - services and interfaces - ADR-0022
 
@@ -83,9 +83,10 @@ No step is open.
 ## §26 production gate
 
 Not claimed. §26 needs: approved threat model, independent review,
-legal review, encryption/retention proof, SBOM and dependency scans,
-and the `/healthz` and artifact-hash parts of the restore proof. Each waits on a person or a
-provider choice, not on code in this repo.
+legal review, encryption/retention proof, and SBOM and dependency
+scans. Each waits on a person or a provider choice, not on code in
+this repo. The `/healthz` and artifact-hash parts of the restore
+proof ran live on 2026-12-12 (see Phase 4 row).
 
 ## Verification for this ADR
 
