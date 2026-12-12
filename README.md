@@ -3,14 +3,16 @@
 **Universal Security Intelligence & Testing Platform**
 *One Platform. Every Attack Surface. Verified Security.*
 
-> **Status: Phase 3 — API & WebSocket (contract-driven).** The enforcement core
-> and the Phase 2 scanning pipeline are in place, and Phase 3 adds API inventory
-> from customer-supplied contracts, schema-based test plumbing and a WebSocket
-> message-contract tester. Nothing here scans the Internet: only `mock-lab`,
-> `api-inventory` and the contract-driven WebSocket checks actually execute, and
-> every network check is bound by the approved scope. ZAP, Nuclei, testssl.sh and
-> Schemathesis are implemented but no such binary is installed, so they report
-> unavailable. Do not use this to assess real systems yet.
+> **Status: Phases 1–10 implemented (bounded slices).** The enforcement core
+> and scanning pipeline are in place. Adapters that execute on this host are
+> `mock-lab`, `api-inventory`, the contract-driven `websocket` tester, the
+> offline static adapters (mobile, desktop, network inventory, supply-chain,
+> threat-intel on saved records, availability) and `tls` in refusing form.
+> Trivy and Checkov have run live in the lab sandbox (ADR-0015, ADR-0017).
+> Nothing here scans the Internet: every network check is bound by the
+> approved scope, and network tools (ZAP, Nuclei, TLS, Nmap, Schemathesis)
+> refuse until a scoped-network sandbox decision exists (ADR-0014).
+> Do not use this to assess real systems yet.
 
 ## Read this first
 
@@ -26,9 +28,9 @@ The authoritative document is
 | Specification | ✅ v1.0 proposed baseline |
 | Repo skeleton (§21) | ✅ |
 | CI: lint, typecheck, tests, secret scan | ✅ |
-| ADRs | ✅ 0001–0005 |
+| ADRs | ✅ 0001–0017 |
 | Threat model | 🟡 Initial STRIDE/abuse cases |
-| Data model (Phases 1–3 tables) | ✅ |
+| Data model (Phases 1–10 tables) | ✅ |
 | API-key auth + RBAC | ✅ (OIDC deferred, ADR-0003) |
 | Targets, scopes, authorizations | ✅ |
 | Plans, approvals, scan-start gate | ✅ |
@@ -36,13 +38,21 @@ The authoritative document is
 | Worker process + adapter contract | ✅ (separate process, ADR-0004) |
 | Egress guard (scope, SSRF, metadata, ws/wss) | ✅ in-process (proxy/firewall still required) |
 | Lab adapter, findings, redacted evidence, JSON/HTML reports | ✅ |
-| ZAP / Nuclei / testssl.sh adapters | 🟡 implemented, not run (no binaries here) |
+| Offline static adapters (mobile, desktop, network, supply-chain, threat-intel, availability) | ✅ |
+| Finding lifecycle, retest, SARIF/CSV reports (Phase 9) | ✅ |
+| Per-tenant scan quota, credential rotation (Phase 10) | ✅ |
+| Trivy / Checkov sandbox (bwrap, ADR-0014) | ✅ live lab runs done (ADR-0015, ADR-0017) |
+| ZAP / Nuclei / testssl.sh adapters | 🟡 implemented; refuse in this slice (scoped-network decision pending) |
 | API inventory (OpenAPI JSON, GraphQL SDL, protobuf) | ✅ |
 | Schemathesis adapter | 🟡 implemented, not run (no binary here) |
 | WebSocket contract tester (RFC 6455) | ✅ against lab fixture server |
 | Auth profiles (secret-manager references) | ✅ gate; no secret resolver yet |
-| MCP transport, dashboard | ⬜ later |
-| Container sandbox for workers | ⬜ required by §9.4, no runtime available here |
+| MCP transport, dashboard | ⬜ contracts only; no server yet |
+| Worker sandbox | ✅ bubblewrap for file tools (ADR-0014); network tools refuse |
+
+Phase 10 exit work still open: SSO/OIDC, SAML, MFA, Local Agent,
+PostgreSQL row-level security, billing, pen-test and restore drills
+(ADR-0012). Production readiness is §26; it is not claimed.
 
 ## Safety model
 
