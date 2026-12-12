@@ -68,7 +68,7 @@ No step is open.
 | Billing: invoice, payment | Done (ledger only) | `services/billing.py` + routes + tests. Blocker for real charges: owner picks a payment provider; no card is charged here |
 | Per-minute rate limit | Done | `services/rate_limit.py`; routes + tests |
 | Pen-test of Sentriqon | Blocked on owner | Needs independent human tester. Not run; not claimed |
-| Restore drill | Done on SQLite only | Dump -> empty DB -> tenant read back. PostgreSQL drill blocked on a PG backup target |
+| Restore drill | Done (SQLite and PostgreSQL) | SQLite: dump -> empty DB -> row read back. PostgreSQL: `pg_dump -F c` -> `pg_restore` exit 0 -> tenant row and stamp `b7c1d9e2a450` read back, run 2026-12-12 on disposable instance port 55432. `/healthz` and artifact-hash checks still need a live API run |
 
 ## Phase 5 - services and interfaces - ADR-0022
 
@@ -84,7 +84,7 @@ No step is open.
 
 Not claimed. §26 needs: approved threat model, independent review,
 legal review, encryption/retention proof, SBOM and dependency scans,
-and the PostgreSQL restore drill. Each waits on a person or a
+and the `/healthz` and artifact-hash parts of the restore proof. Each waits on a person or a
 provider choice, not on code in this repo.
 
 ## Verification for this ADR

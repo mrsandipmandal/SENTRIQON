@@ -1,8 +1,15 @@
 # Operations runbooks
 
-Shape only. No drill has run against these yet; §26 requires a real
-restore proof before production. Treat a runbook that has never been
-executed as untested.
+- SQLite restore: run once (ADR-0022). Dump -> empty database -> row
+  read back.
+- PostgreSQL restore: run once on 2026-12-12. `pg_dump -F c` -> new
+  empty database -> `pg_restore` exit 0 -> tenant row and Alembic
+  stamp `b7c1d9e2a450` read back (ADR-0023). Note on this shape:
+  restore the dump into the empty database first. Do not run
+  `alembic upgrade head` before the restore; the dump creates its
+  own tables and stamp.
+- The `/healthz` and artifact-hash checks below still need a real run
+  with the API up. Treat any part that has not run as untested.
 
 ## Backup
 
