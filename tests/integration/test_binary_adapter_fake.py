@@ -26,6 +26,7 @@ from sentriqon_api.scanning.adapters.trivy_scan import TrivyAdapter
 from sentriqon_api.scanning.sandbox import (
     MemoryCapUnavailable,
     WorkspaceLimitExceeded,
+    build_sandbox_argv,
     run_sandboxed,
     sandbox_available,
 )
@@ -69,13 +70,19 @@ def _fake_trivy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "prev=''\n"
         'for a in "$@"; do\n'
         '  if [ "$prev" = "--output" ]; then out="$a"; fi\n'
+        '  if [ "$prev" = "--cache-dir" ]; then cache="$a"; fi\n'
         '  prev="$a"\n'
         "done\n"
+        'cat "$cache/db/trivy.db" >/dev/null && echo DB_SEEN\n'
         f"cat > \"$out\" <<'JSON'\n{json.dumps(report)}\nJSON\n",
         encoding="utf-8",
     )
     script.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    db_cache = tmp_path / "trivy-db-cache"
+    (db_cache / "db").mkdir(parents=True)
+    (db_cache / "db" / "trivy.db").write_bytes(b"db")
+    monkeypatch.setattr("sentriqon_api.scanning.adapters.trivy_scan.TRIVY_DB_CACHE_DIR", db_cache)
     return script
 
 
@@ -298,7 +305,6 @@ def test_sandbox_refuses_without_systemd_run(
         encoding="utf-8",
     )
     script.chmod(0o755)
-    monkeypatch.setattr(sandbox, "memory_cap_available", lambda: False)
     monkeypatch.setattr(
         sandbox.shutil, "which", lambda name: None if name == "systemd-run" else "/usr/bin/" + name
     )
@@ -383,7 +389,6 @@ def test_sandbox_chatty_tool_does_not_hang_on_output(
 def test_sandbox_refuses_parent_dir_and_second_tool_path_tokens(tmp_path: Path) -> None:
     """A host path outside the three binds must refuse, not pass through."""
     from sentriqon_api.scanning.contracts import AdapterUnavailable
-    from sentriqon_api.scanning.sandbox import build_sandbox_argv
 
     if not sandbox_available():
         pytest.skip("bwrap not available on this host")
@@ -418,3 +423,119 @@ def test_sandbox_refuses_parent_dir_and_second_tool_path_tokens(tmp_path: Path) 
         input_path=input_file,
     )
     assert argv[-1] == "/work"
+
+
+def test_sandbox_binds_ro_dir_read_only_and_rewrites_token(tmp_path: Path) -> None:
+    """The generic ro_dir bind: read-only at /ro/<name>, token rewritten."""
+    if not sandbox_available():
+        pytest.skip("bwrap not available on this host")
+    tool_dir = tmp_path / "tools"
+    tool_dir.mkdir()
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    db_cache = tmp_path / "trivy-db-cache"
+    (db_cache / "db").mkdir(parents=True)
+    (db_cache / "db" / "trivy.db").write_bytes(b"db-bytes")
+    script = tool_dir / "probe"
+    script.write_text(
+        "#!/bin/sh\n"
+        "cache=''\n"
+        "prev=''\n"
+        'for a in "$@"; do\n'
+        '  if [ "$prev" = "--cache-dir" ]; then cache="$a"; fi\n'
+        '  prev="$a"\n'
+        "done\n"
+        'echo "CACHE=$cache"\n'
+        'cat "$cache/db/trivy.db"\n'
+        'echo x > "$cache/db/new" 2>&1 || echo RO_DENIED\n',
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    result = run_sandboxed(
+        [str(script), "--cache-dir", str(db_cache)],
+        tool_path=script,
+        work_dir=work_dir,
+        ro_dir=db_cache,
+        timeout=20,
+    )
+    assert result.sandboxed is True
+    assert result.returncode == 0
+    assert "CACHE=/ro/trivy-db-cache" in result.stdout
+    assert "db-bytes" in result.stdout
+    assert "RO_DENIED" in result.stdout
+    assert not (db_cache / "db" / "new").exists()
+
+
+def test_fake_checkov_unpacks_and_reads_nested_report(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fake checkov: unpack zip, scan dir, read nested results file."""
+    if not sandbox_available():
+        pytest.skip("bwrap not available on this host")
+    from sentriqon_api.scanning.adapters.checkov_scan import CheckovAdapter
+    from sentriqon_api.scanning.contracts import ArtifactRef, JobSpec
+    from sentriqon_api.scanning.egress import EgressGuard
+
+    tool_dir = tmp_path / "tools"
+    tool_dir.mkdir()
+    script = tool_dir / "checkov"
+    script.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "--version" ]; then echo "3.2.0"; exit 0; fi\n'
+        "prev=''\n"
+        "outdir=''\n"
+        "scan=''\n"
+        'for a in "$@"; do\n'
+        '  if [ "$prev" = "-d" ]; then scan="$a"; fi\n'
+        '  if [ "$prev" = "--output-file-path" ]; then outdir="$a"; fi\n'
+        '  prev="$a"\n'
+        "done\n"
+        'mkdir -p "$outdir"\n'
+        "cat > \"$outdir/results_json.json\" <<'JSON'\n"
+        '{"results": {"failed_checks": [{"check_id": "CKV_AWS_18", '
+        '"check_name": "S3 access logging", '
+        '"resource": "aws_s3_bucket.lab", "file_path": "/main.tf"}]}}\n'
+        "JSON\n"
+        'test -f "$scan/main.tf"\n',
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tool_dir}:/usr/bin:/bin")
+
+    source_zip = tmp_path / "lab-source.zip"
+    with zipfile.ZipFile(source_zip, "w") as archive:
+        archive.writestr(
+            "main.tf",
+            'resource "aws_s3_bucket" "lab" {\n  bucket = "sentriqon-lab-bucket"\n}\n',
+        )
+
+    job = JobSpec(
+        scan_id="fake-checkov-1",
+        tenant_id="lab",
+        target_id="t1",
+        profile="artifact_static",
+        environment="lab",
+        hosts=(),
+        url_prefixes=(),
+        ports=(),
+        allowed_test_categories=("supply_chain",),
+        max_requests_per_second=1,
+        max_concurrency=1,
+        max_duration_seconds=300,
+        artifacts=(
+            ArtifactRef(
+                id="a1",
+                kind="source",
+                filename="lab-source.zip",
+                sha256="x",
+                size_bytes=source_zip.stat().st_size,
+                media_type="application/zip",
+                path=str(source_zip),
+            ),
+        ),
+    )
+    guard = EgressGuard(allowed_hosts=frozenset(), url_prefixes=(), allowed_ports=frozenset())
+    findings = CheckovAdapter().execute(job, guard)
+    assert len(findings) == 1
+    assert findings[0].category == "iac_misconfiguration"
+    assert findings[0].raw.get("check_id") == "CKV_AWS_18"

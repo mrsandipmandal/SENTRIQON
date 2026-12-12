@@ -236,7 +236,7 @@ def test_adapter_build_argv_refuses_wrong_version(
     _fake_binary(tmp_path, monkeypatch, "trivy", 'echo "Version: 0.99.0"')
     adapter = TrivyAdapter()
     with pytest.raises(AdapterUnavailable, match="version mismatch"):
-        adapter.build_argv(_trivy_job(tmp_path), str(tmp_path / "trivy.json"))
+        adapter.build_argv(_trivy_job(tmp_path), str(tmp_path / "trivy.json"), "x")
 
 
 def test_adapter_build_argv_refuses_missing_binary(
@@ -245,4 +245,4 @@ def test_adapter_build_argv_refuses_missing_binary(
     monkeypatch.setenv("PATH", str(tmp_path))
     adapter = TrivyAdapter()
     with pytest.raises(AdapterUnavailable, match="not installed"):
-        adapter.build_argv(_trivy_job(tmp_path), str(tmp_path / "trivy.json"))
+        adapter.build_argv(_trivy_job(tmp_path), str(tmp_path / "trivy.json"), "x")
