@@ -4,13 +4,13 @@ Bounded lab slice for one worker host (this computer). Bubblewrap
 (``bwrap``) is the execution boundary for external tools. The child sees
 read-only ``/usr``, ``/lib``, ``/lib64``, ``/etc``; only its own binary
 file at ``/opt/tools/<name>``; only the one artifact file at
-``/input/<name>``; optionally one extra read-only directory at
+``/input/<name>``; optionally one read-only directory at
 ``/ro/<name>``; and the run work
 directory read-write at ``/work`` (its
-report file). The Trivy adapter does not bind its database cache
-as ``/ro``: BoltDB refuses a read-only open, so the adapter puts
-a hard-link view of the cache under ``/work/cache`` instead (see
-``adapters/trivy_scan.py``).
+report file). The Trivy adapter binds its database cache at
+``/ro/<name>`` through an overlay (see ``build_sandbox_argv``):
+the host cache stays read-only, and writes land in a per-run
+upper folder outside ``/work``.
 
 Limits for every sandboxed run:
 
@@ -96,6 +96,9 @@ def build_sandbox_argv(
     work_dir: Path | None = None,
     input_path: Path | None = None,
     ro_dir: Path | None = None,
+    overlay_dir: Path | None = None,
+    overlay_upper: Path | None = None,
+    overlay_workdir: Path | None = None,
 ) -> list[str]:
     """Wrap a fixed adapter argv in ``bwrap``.
 
@@ -105,15 +108,32 @@ def build_sandbox_argv(
     whole work directory binds read-write at ``/work``: adapters write
     only their report file there, and the host reads that file back
     after the run. When ``ro_dir`` is given, that directory binds
-    read-only at ``/ro/<name>`` and an argv token equal to it (or under
-    it) is rewritten to the in-sandbox path. Version probes pass no work directory and no input
-    file. Every other argv token passes through unchanged, so scoped
-    values such as hosts and ports keep their exact form. A token
-    outside the three binds never reaches the tool as a host path:
-    the whole input directory, or a second copy of the tool path, is
-    refused here instead of passing a path the sandbox cannot show.
-    The returned argv is the bwrap command only; ``run_sandboxed``
-    adds the memory cap around it.
+    read-only at ``/ro/<name>`` and an argv token equal to it (or
+    under it) is rewritten to the in-sandbox path. The overlay form
+    below binds the same way, except writes land in the upper
+    folder. Version probes pass no work directory and no input
+    file. Every other argv token passes through unchanged, so
+    scoped values such as hosts and ports keep their exact form.
+    A token outside these binds never reaches the tool as a host
+    path: the whole input directory, or a second copy of the tool
+    path, is refused here instead of passing a path the sandbox
+    cannot show. The returned argv is the bwrap command only;
+    ``run_sandboxed`` adds the memory cap around it.
+
+    Overlay form: BoltDB (the Trivy database) refuses a read-only
+    open, so a plain read-only bind fails for the Trivy cache.
+    When ``overlay_upper`` is given, the folder binds as an
+    overlay at ``/ro/<name>``: lower = the host folder (never
+    written), upper = ``overlay_upper`` (writes land here).
+    ``overlay_upper`` is a per-run host folder outside ``/work``;
+    its bytes are the tool's own writes, so the ``/work`` size
+    watch does not count them (the caller deletes the folder
+    after the run). ``overlay_workdir`` is the empty overlayfs
+    work dir; it must be empty and on the same filesystem as the
+    upper. Token rewrite is the same as for ``ro_dir``. When
+    ``overlay_upper`` is given, ``ro_dir`` must be ``None``. The
+    unsandboxed fallback sets neither and passes the host path
+    through unchanged.
     """
     bwrap = shutil.which("bwrap")
     if bwrap is None:
@@ -122,6 +142,21 @@ def build_sandbox_argv(
     work_dir = work_dir.resolve() if work_dir is not None else None
     input_path = input_path.resolve() if input_path is not None else None
     ro_dir = ro_dir.resolve() if ro_dir is not None else None
+    overlay_dir = overlay_dir.resolve() if overlay_dir is not None else None
+    overlay_upper = overlay_upper.resolve() if overlay_upper is not None else None
+    overlay_workdir = overlay_workdir.resolve() if overlay_workdir is not None else None
+    if overlay_dir is not None:
+        if overlay_upper is None or overlay_workdir is None:
+            raise AdapterUnavailable("overlay bind needs overlay_upper and overlay_workdir")
+        if ro_dir is not None:
+            raise AdapterUnavailable("overlay bind and ro_dir are mutually exclusive")
+        if work_dir is not None and _under(overlay_upper, work_dir) is not None:
+            raise AdapterUnavailable(
+                "overlay upper must sit outside the work dir; writes there "
+                "would bypass the workspace size watch"
+            )
+    elif overlay_upper is not None or overlay_workdir is not None:
+        raise AdapterUnavailable("overlay_upper/workdir need overlay_dir")
     rewritten: list[str] = []
     for index, token in enumerate(argv):
         resolved = Path(token).resolve()
@@ -143,6 +178,10 @@ def build_sandbox_argv(
             rel = resolved.relative_to(ro_dir)
             base = f"/ro/{ro_dir.name}"
             rewritten.append(base if rel == Path(".") else f"{base}/{rel.as_posix()}")
+        elif overlay_dir is not None and _under(resolved, overlay_dir) is not None:
+            rel = resolved.relative_to(overlay_dir)
+            base = f"/ro/{overlay_dir.name}"
+            rewritten.append(base if rel == Path(".") else f"{base}/{rel.as_posix()}")
         else:
             rewritten.append(token)
     binds: list[str] = [
@@ -159,6 +198,20 @@ def build_sandbox_argv(
     if ro_dir is not None:
         binds.extend(["--dir", "/ro"])
         binds.extend(["--ro-bind", str(ro_dir), f"/ro/{ro_dir.name}"])
+    if overlay_dir is not None:
+        if overlay_upper is None or overlay_workdir is None:
+            raise AdapterUnavailable("overlay bind needs overlay_upper and overlay_workdir")
+        binds.extend(["--dir", "/ro"])
+        binds.extend(
+            [
+                "--overlay-src",
+                str(overlay_dir),
+                "--overlay",
+                str(overlay_upper),
+                str(overlay_workdir),
+                f"/ro/{overlay_dir.name}",
+            ]
+        )
     return [
         bwrap,
         "--ro-bind",
@@ -228,15 +281,16 @@ def _memory_capped(argv: list[str]) -> list[str]:
 def _workspace_bytes(work_dir: Path) -> int:
     """Bytes the tool wrote under ``/work``, fresh files only.
 
-    A file with more than one hard link (``st_nlink > 1``) is not
-    fresh workspace: its inode is shared with a file outside
-    ``/work`` (the Trivy adapter links its 1.9 GiB database in;
-    see ``adapters/trivy_scan.py``). Counting it would charge the
-    host's own shared file against the tool. Symlinks never count
-    (their targets are not followed). A tool that hard-links in a
-    huge file gains nothing: the shared inode stays host-owned,
-    links from inside ``/work`` to a fresh file still count the
-    fresh file once, and the cap bounds all fresh bytes.
+    Two kinds of file do not count as fresh workspace bytes: a
+    file under ``/ro`` (the overlay upper for the Trivy database
+    cache sits outside ``/work`` and is never counted here at
+    all), and a file with more than one hard link (``st_nlink >
+    1``: an inode shared with a file outside ``/work``). Symlinks
+    never count (their targets are not followed). A tool that
+    hard-links in a huge file gains nothing: the shared inode
+    stays host-owned, links from inside ``/work`` to a fresh file
+    still count the fresh file once, and the cap bounds all fresh
+    bytes.
     """
     total = 0
     seen: set[tuple[int, int]] = set()
@@ -363,6 +417,9 @@ def run_sandboxed(
     work_dir: Path | None = None,
     input_path: Path | None = None,
     ro_dir: Path | None = None,
+    overlay_dir: Path | None = None,
+    overlay_upper: Path | None = None,
+    overlay_workdir: Path | None = None,
     timeout: int,
     allow_unsandboxed: bool = False,
 ) -> SandboxResult:
@@ -386,6 +443,9 @@ def run_sandboxed(
                     work_dir=work_dir,
                     input_path=input_path,
                     ro_dir=ro_dir,
+                    overlay_dir=overlay_dir,
+                    overlay_upper=overlay_upper,
+                    overlay_workdir=overlay_workdir,
                 )
             ),
             work_dir=work_dir,

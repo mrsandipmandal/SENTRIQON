@@ -314,6 +314,32 @@ def test_trivy_argv_refuses_without_fetched_db(
         adapter.build_argv(_job((ref,)), "/tmp/trivy.json", "x")
 
 
+def test_trivy_argv_sends_skips_and_cache_dir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    db_cache = tmp_path / "trivy-db-cache"
+    (db_cache / "db").mkdir(parents=True)
+    (db_cache / "db" / "trivy.db").write_bytes(b"db")
+    monkeypatch.setattr("sentriqon_api.scanning.adapters.trivy_scan.TRIVY_DB_CACHE_DIR", db_cache)
+    monkeypatch.setattr(
+        "sentriqon_api.scanning.adapters.trivy_scan.toolchain_status",
+        lambda pid: ("/usr/bin/trivy", "0.58.0"),
+    )
+    data = _zip({"src/app.py": "x = 1\n"})
+    artifact = _ref(tmp_path, "source", "source.zip", data)
+    adapter = TrivyAdapter()
+    argv = adapter.build_argv(_job((artifact,)), "/tmp/trivy.json", str(db_cache))
+    assert argv[1] == "fs"
+    assert "--cache-dir" in argv
+    assert argv[argv.index("--cache-dir") + 1] == str(db_cache)
+    assert "--skip-db-update" in argv
+    assert "--skip-check-update" in argv
+    assert "--offline-scan" in argv
+    assert "--skip-version-check" not in argv
+    assert "--disable-telemetry" not in argv
+    assert artifact.path in argv
+
+
 def test_tool_report_parsers() -> None:
     trivy = parse_trivy_report(
         {
