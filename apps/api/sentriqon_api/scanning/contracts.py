@@ -64,6 +64,13 @@ class JobSpec:
     exclusions: tuple[str, ...] = ()
     #: True only for a lab/local scope that opted in to private ranges (§8.3).
     allow_private: bool = False
+    #: Resolved credential for the auth profile (worker only, never persisted).
+    #: It is a ``(header_name, name, secret)`` tuple or None. The secret is
+    #: resolved by the worker from the profile's ``secret_ref`` at run time
+    #: and must never be logged, stored, or placed in an argv visible to
+    #: other processes for long. Network adapters currently refuse in this
+    #: slice, so the value is carried but not used to authenticate.
+    auth_secret: tuple[str, str, str] | None = None
 
 
 @dataclass

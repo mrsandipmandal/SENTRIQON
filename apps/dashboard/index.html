@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Sentriqon Dashboard</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:2rem;max-width:900px}
+table{border-collapse:collapse;width:100%}th,td{border:1px solid #999;padding:.3rem .5rem;text-align:left}
+label{display:block;margin:.5rem 0}input{width:100%;padding:.4rem}
+button{padding:.5rem 1rem;margin-top:.5rem}section{margin-top:2rem}
+.err{color:#b00}.ok{color:#060}
+</style></head>
+<body>
+<h1>Sentriqon Dashboard</h1>
+<p>Read-only view. The API key stays in this tab; nothing is stored.</p>
+<label>API base <input id="base" value="http://127.0.0.1:8000"></label>
+<label>API key <input id="key" type="password" autocomplete="off"></label>
+<button id="load">Load</button>
+<p id="msg"></p>
+<section><h2>Health</h2><pre id="health">—</pre></section>
+<section><h2>Quota</h2><pre id="quota">—</pre></section>
+<section><h2>Findings</h2>
+<label>Severity <select id="sev"><option value="">all</option><option>critical</option><option>high</option><option>medium</option><option>low</option><option>info</option></select></label>
+<table><thead><tr><th>Severity</th><th>Title</th><th>Location</th><th>Status</th></tr></thead>
+<tbody id="rows"><tr><td colspan="4">No data</td></tr></tbody></table></section>
+<script>
+const $=id=>document.getElementById(id);
+async function jget(p){const r=await fetch($('base').value.replace(/\/$/,'')+p,{headers:{'X-API-Key':$('key').value}});if(!r.ok)throw new Error(r.status+' '+await r.text());return r.json();}
+$('load').onclick=async()=>{$('msg').textContent='Loading…';$('msg').className='';
+ try{$('health').textContent=JSON.stringify(await jget('/healthz'),null,2);
+ $('quota').textContent=JSON.stringify(await jget('/api/v1/tenant/quota'),null,2);
+ const sev=$('sev').value;const f=await jget('/api/v1/findings'+(sev?'?severity='+encodeURIComponent(sev):''));
+ $('rows').innerHTML=f.length?f.map(x=>'<tr><td>'+x.severity+'</td><td>'+x.title.replace(/</g,'&lt;')+'</td><td>'+x.affected_location.replace(/</g,'&lt;')+'</td><td>'+x.status+'</td></tr>').join(''):'<tr><td colspan="4">No findings</td></tr>';
+ $('msg').textContent='Loaded '+f.length+' finding(s).';$('msg').className='ok';
+ }catch(e){$('msg').textContent='Error: '+e.message;$('msg').className='err';}};
+</script></body></html>

@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from sentriqon_api.db.base import utcnow
 from sentriqon_api.db.models import Scan
 from sentriqon_api.errors import NotFound, PolicyViolation
-from sentriqon_api.services import approvals, audit, quotas
+from sentriqon_api.services import approvals, audit, quotas, rate_limit
 from sentriqon_api.services.scopes import active_authorization, get_scope, scope_is_active
 from sentriqon_api.services.targets import get_target
 
@@ -75,6 +75,9 @@ def start_scan(
     # replay return. A replay therefore uses no quota, and a refused request
     # reveals nothing about quota state. Quota only refuses; never allows.
     quotas.check_scan_quota(session, tenant_id=tenant_id, now=now)
+    # Per-minute start limit runs beside the monthly quota, same position:
+    # after the gate and the replay return. See services/rate_limit.py.
+    rate_limit.check_scan_rate(session, tenant_id=tenant_id, now=now)
 
     scan = Scan(
         tenant_id=tenant_id,

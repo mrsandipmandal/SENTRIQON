@@ -4,6 +4,13 @@ Builds a fixed argv list and parses Semgrep JSON. The adapter is unavailable
 unless a ``semgrep`` binary is installed in the worker image. It scans only an
 uploaded artifact path resolved by the worker with the built-in auto rules.
 It never runs a supplied rule path or an arbitrary command from a client.
+
+``execute`` mirrors the Checkov/Trivy directory-scan shape: the stored
+artifact file binds read-only as ``/input/<name>`` and the host unpacks it
+safely into ``/work/input``, then rewrites the scan path to ``/work/input``.
+Semgrep needs the whole unpacked tree; a single-file bind cannot express it.
+The host unpack uses ``read_source_archive``, which refuses links, devices,
+oversize members and unsafe ``..`` names before anything is written.
 """
 
 from __future__ import annotations
@@ -14,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from sentriqon_api.config import load_settings
+from sentriqon_api.scanning.artifacts.source_archive import read_source_archive
 from sentriqon_api.scanning.contracts import (
     AdapterHealth,
     JobSpec,
@@ -77,16 +85,35 @@ class SemgrepAdapter(ScannerAdapter):
             job.artifacts[0].path,
         ]
 
+    def _prepare_unpacked(self, artifact_path: Path, dest: Path) -> None:
+        """Unpack a source archive into ``dest`` for a directory scan.
+
+        Reuses the safe reader: links, devices, oversize members and
+        unsafe ``..`` names are refused before anything is written.
+        Only regular files land on disk, under the lab caps.
+        """
+        members = read_source_archive(artifact_path.read_bytes())
+        for member in members:
+            target = dest / member.name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(member.data)
+
     def execute(self, job: JobSpec, guard: EgressGuard) -> list[RawFinding]:
         del guard
         self.validate_config(job)
         with tempfile.TemporaryDirectory(prefix="semgrep-") as tmp:
-            report_path = str(Path(tmp) / "semgrep.json")
+            tmp_path = Path(tmp)
+            self._prepare_unpacked(Path(job.artifacts[0].path), tmp_path / "input")
+            report_path = str(tmp_path / "semgrep.json")
             argv = self.build_argv(job, report_path)
+            scan_argv = [
+                str(tmp_path / "input") if token == job.artifacts[0].path else token
+                for token in argv
+            ]
             result = run_sandboxed(
-                argv,
-                tool_path=Path(argv[0]),
-                work_dir=Path(tmp),
+                scan_argv,
+                tool_path=Path(scan_argv[0]),
+                work_dir=tmp_path,
                 input_path=Path(job.artifacts[0].path),
                 timeout=job.max_duration_seconds,
                 allow_unsandboxed=not load_settings().sandbox_binary_tools,

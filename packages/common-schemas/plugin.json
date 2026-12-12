@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Sentriqon plugin manifest",
+  "description": "A plugin declares a pinned binary adapter. Sign manifests before use in production (ADR-0018, section 26).",
+  "type": "object",
+  "required": ["plugin_id", "name", "version", "binary_names", "pinned_version", "capabilities"],
+  "properties": {
+    "plugin_id": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
+    "name": {"type": "string"},
+    "version": {"type": "string"},
+    "binary_names": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+    "pinned_version": {"type": "string", "description": "Exact version. 'latest' is refused."},
+    "capabilities": {"type": "array", "items": {"type": "string"}},
+    "offline_only": {"type": "boolean", "default": true},
+    "signature": {"type": "string", "description": "Base64 Ed25519 signature over the canonical manifest JSON. Required in production; absent in lab."}
+  },
+  "additionalProperties": false
+}

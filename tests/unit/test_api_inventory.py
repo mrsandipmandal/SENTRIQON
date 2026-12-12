@@ -99,11 +99,18 @@ def test_proto_inventory() -> None:
     assert result.findings[0].severity == "info"
 
 
-def test_yaml_openapi_is_refused_explicitly() -> None:
-    with pytest.raises(InventoryDocumentError) as exc:
-        parse_document("openapi", "openapi: 3.0.3\npaths: {}\n")
-
-    assert "YAML" in str(exc.value)
+def test_yaml_openapi_parses_and_gives_operations() -> None:
+    yaml_text = (
+        "openapi: 3.0.3\n"
+        "info: {title: T, version: '1'}\n"
+        "paths:\n"
+        "  /items:\n"
+        "    get:\n"
+        "      operationId: listItems\n"
+    )
+    result = parse_document("openapi", yaml_text)
+    assert [op.name for op in result.operations] == ["GET /items"]
+    assert result.kind == "openapi"
 
 
 def test_empty_document_is_refused() -> None:

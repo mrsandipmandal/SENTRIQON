@@ -245,6 +245,16 @@ def ingest_artifact(
         storage_path=str(path.relative_to(root)),
         status="stored",
     )
+    # Retention expiry from the tenant setting (§25.5; ADR-0018). None
+    # keeps the artifact indefinitely, which is the lab default.
+    try:
+        from sentriqon_api.services.retention import retention_expiry_for  # noqa: PLC0415
+
+        artifact.retention_expires_at = retention_expiry_for(
+            session, tenant_id=tenant_id, created_at=artifact.created_at
+        )
+    except Exception:  # noqa: BLE001 - retention must never break intake
+        artifact.retention_expires_at = None
     session.add(artifact)
     session.flush()
     return StoredArtifact(artifact, created=True)

@@ -1,8 +1,8 @@
 """Report generation (spec §15.3).
 
 Reports are generated in the control plane (no scanning) from persisted
-findings. Phase 9 formats: json, html, sarif, csv. PDF needs a renderer
-choice and stays out of this slice (see ADR-0011).
+findings. Formats: json, html, sarif, csv, pdf (see ADR-0019). The PDF uses
+the built-in Helvetica font; non-ASCII becomes ``?``.
 """
 
 from __future__ import annotations
@@ -322,12 +322,22 @@ def generate_report(
     document = build_document(session, tenant_id=tenant_id, scan_id=scan_id)
     if report_format == "json":
         content = json.dumps(document, indent=2, sort_keys=True)
+        content_bytes = content.encode("utf-8")
     elif report_format == "html":
         content = render_html(document)
+        content_bytes = content.encode("utf-8")
     elif report_format == "sarif":
         content = render_sarif(document)
+        content_bytes = content.encode("utf-8")
     elif report_format == "csv":
         content = render_csv(document)
+        content_bytes = content.encode("utf-8")
+    elif report_format == "pdf":
+        from sentriqon_api.scanning.pdf import render_pdf  # noqa: PLC0415 - lazy: only for pdf
+
+        pdf_bytes = render_pdf(document)
+        content = pdf_bytes.decode("latin-1")
+        content_bytes = pdf_bytes
     else:
         raise PolicyViolation(
             "unsupported_format", f"unsupported report format: {report_format}", status_code=400
@@ -339,7 +349,7 @@ def generate_report(
         format=report_format,
         status="ready",
         content=content,
-        sha256=hashlib.sha256(content.encode("utf-8")).hexdigest(),
+        sha256=hashlib.sha256(content_bytes).hexdigest(),
     )
     session.add(report)
     session.flush()

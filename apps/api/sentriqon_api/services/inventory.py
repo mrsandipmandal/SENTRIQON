@@ -17,6 +17,7 @@ from sentriqon_api.scanning.api_inventory import (
     parse_document,
 )
 from sentriqon_api.scanning.ws_contract import WebSocketContractError, parse_contract
+from sentriqon_api.security.secrets import SUPPORTED_SCHEMES
 from sentriqon_api.services.targets import get_target
 
 WS_CONTRACT_KIND = "websocket_contract"
@@ -171,13 +172,27 @@ def create_auth_profile(
     secret_ref: str,
     header_name: str = "Authorization",
 ) -> AuthProfile:
-    """Register a credential *reference*; plaintext secrets are refused."""
+    """Register a credential *reference*; plaintext secrets are refused.
+    A literal credential (no ``://``) is refused with 422. Two reference
+    schemes are accepted by the resolver in ``security/secrets.py``:
+    ``env://VAR_NAME`` and ``vault://path#field``. Other schemes are
+    refused here too, so creating a profile that no worker can resolve
+    fails early instead of at scan time.
+    """
     get_target(session, tenant_id=tenant_id, target_id=target_id)
     if "://" not in secret_ref:
         raise PolicyViolation(
             "secret_ref_required",
             "auth profiles must reference a secret manager (e.g. vault://path#field), "
             "never a literal credential",
+            status_code=422,
+        )
+    scheme = secret_ref.split("://", 1)[0].lower()
+    if scheme not in SUPPORTED_SCHEMES:
+        raise PolicyViolation(
+            "secret_ref_unsupported_scheme",
+            f"unsupported secret reference scheme {scheme!r}; "
+            f"supported: {', '.join(SUPPORTED_SCHEMES)}",
             status_code=422,
         )
     profile = AuthProfile(

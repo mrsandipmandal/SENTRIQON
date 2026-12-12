@@ -45,6 +45,11 @@ class Tenant(Base):
     #: Phase 10 billing-ready quota (§22, §16.1). Monthly cap on created
     #: scans. None means no cap. Enforced in services/scans.start_scan.
     max_scans_per_month: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: Phase 10 per-minute scan-start cap (§16.1). None means no cap.
+    max_scans_per_minute: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: Phase 10 evidence retention (§25.5 decision; see ADR-0018).
+    #: Days to keep artifacts and evidence. None means no automatic purge.
+    evidence_retention_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -166,6 +171,11 @@ class Artifact(Base):
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
     storage_path: Mapped[str] = mapped_column(String(512), nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="stored")
+    #: Retention (§25.5; ADR-0018). Set at ingest from the tenant setting.
+    #: The purge job uses it; a scan/report keeps its own row after purge.
+    retention_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 

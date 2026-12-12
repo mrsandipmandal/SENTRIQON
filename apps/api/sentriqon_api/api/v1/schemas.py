@@ -284,7 +284,7 @@ class ReportCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     scan_id: str
-    format: Literal["json", "html", "sarif", "csv"] = "json"
+    format: Literal["json", "html", "sarif", "csv", "pdf"] = "json"
 
 
 class ReportOut(OrmModel):
@@ -313,6 +313,22 @@ class QuotaSetIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     max_scans_per_month: int | None = Field(default=None, ge=1, le=100_000)
+
+
+class RateLimitOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tenant_id: str
+    max_scans_per_minute: int | None
+    scans_used_this_minute: int
+    scans_remaining_this_minute: int | None
+    period_start: str
+
+
+class RateLimitSetIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    max_scans_per_minute: int | None = Field(default=None, ge=1, le=10_000)
 
 
 class CredentialIssuedOut(BaseModel):

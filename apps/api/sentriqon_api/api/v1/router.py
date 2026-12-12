@@ -25,6 +25,7 @@ from sentriqon_api.services import approvals, audit, inventory, scopes, targets
 from sentriqon_api.services import artifacts as artifacts_service
 from sentriqon_api.services import findings as findings_service
 from sentriqon_api.services import quotas as quotas_service
+from sentriqon_api.services import rate_limit as rate_limit_service
 
 router = APIRouter(prefix="/api/v1", tags=["v1"])
 
@@ -470,9 +471,11 @@ def get_report(
         "html": "text/html",
         "sarif": "application/sarif+json",
         "csv": "text/csv; charset=utf-8",
+        "pdf": "application/pdf",
     }
+    body = report.content.encode("latin-1") if report.format == "pdf" else report.content
     return Response(
-        content=report.content,
+        content=body,
         media_type=media_types.get(report.format, "text/plain"),
         headers={"Content-Disposition": f'inline; filename="{report.id}.{report.format}"'},
     )
@@ -506,6 +509,34 @@ def set_tenant_quota(
     session.commit()
     return schemas.QuotaOut.model_validate(
         quotas_service.quota_status(session, tenant_id=principal.tenant_id)
+    )
+
+
+@router.get("/tenant/rate-limit", response_model=schemas.RateLimitOut)
+def get_tenant_rate_limit(
+    principal: Principal = Depends(_read_access),
+    session: Session = Depends(get_session),
+) -> schemas.RateLimitOut:
+    return schemas.RateLimitOut.model_validate(
+        rate_limit_service.rate_limit_status(session, tenant_id=principal.tenant_id)
+    )
+
+
+@router.put("/tenant/rate-limit", response_model=schemas.RateLimitOut)
+def set_tenant_rate_limit(
+    body: schemas.RateLimitSetIn,
+    principal: Principal = Depends(_admin_access),
+    session: Session = Depends(get_session),
+) -> schemas.RateLimitOut:
+    rate_limit_service.set_per_minute_cap(
+        session,
+        tenant_id=principal.tenant_id,
+        actor=principal.actor,
+        cap=body.max_scans_per_minute,
+    )
+    session.commit()
+    return schemas.RateLimitOut.model_validate(
+        rate_limit_service.rate_limit_status(session, tenant_id=principal.tenant_id)
     )
 
 

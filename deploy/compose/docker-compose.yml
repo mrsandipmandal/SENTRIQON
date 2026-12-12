@@ -1,0 +1,53 @@
+# Local single-host deployment (spec §25.2 placeholder until the owner
+# picks a production shape; see ADR-0018).
+#
+# Services: PostgreSQL (system of record), the API, and a one-shot worker
+# runner. The worker runs only from this host's shell in the lab slice;
+# in production each worker pool member runs `scripts/run_worker.py`
+# under its own sandbox. This file is the lab shape, not a production
+# claim.
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: sentriqon
+      POSTGRES_PASSWORD: ${SENTRIQON_PG_PASSWORD:-change-me}
+      POSTGRES_DB: sentriqon
+    volumes:
+      - sentriqon-pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sentriqon"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    environment:
+      SENTRIQON_DATABASE_URL: postgresql+psycopg://sentriqon:${SENTRIQON_PG_PASSWORD:-change-me}@postgres:5432/sentriqon
+      SENTRIQON_ARTIFACT_DIR: /var/lib/sentriqon/artifacts
+      SENTRIQON_ENVIRONMENT: production
+    volumes:
+      - sentriqon-artifacts:/var/lib/sentriqon/artifacts
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8000:8000"
+
+  migrate:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    environment:
+      SENTRIQON_DATABASE_URL: postgresql+psycopg://sentriqon:${SENTRIQON_PG_PASSWORD:-change-me}@postgres:5432/sentriqon
+    command: ["alembic", "-c", "migrations/alembic.ini", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  sentriqon-pg:
+  sentriqon-artifacts:

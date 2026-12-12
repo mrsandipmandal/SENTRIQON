@@ -100,11 +100,23 @@ def _load(
 
 
 def _job(session: Session, scan: Scan, plan: ScanPlan, scope: Scope) -> JobSpec:
+    auth_profile_record = None
     auth_profile = None
+    auth_secret = None
     if plan.auth_profile_id:
-        auth_profile = inventory.get_auth_profile(
+        auth_profile_record = inventory.get_auth_profile(
             session, tenant_id=scan.tenant_id, profile_id=plan.auth_profile_id
-        ).name
+        )
+        auth_profile = auth_profile_record.name
+        # Resolve the reference on the worker at run time. A failure raises
+        # SecretResolutionError, which the scan loop records as a failed run;
+        # it never continues unauthenticated. The value is never logged.
+        from sentriqon_api.security.secrets import resolve_secret  # noqa: PLC0415 - lazy: worker-only import
+
+        resolved = resolve_secret(
+            auth_profile_record.secret_ref, header_name=auth_profile_record.header_name
+        )
+        auth_secret = (resolved.header_name, resolved.name, resolved.value)
     return JobSpec(
         scan_id=scan.id,
         tenant_id=scan.tenant_id,
@@ -129,6 +141,7 @@ def _job(session: Session, scan: Scan, plan: ScanPlan, scope: Scope) -> JobSpec:
         auth_profile=auth_profile,
         exclusions=tuple(str(item) for item in (scope.exclusions or [])),
         allow_private=bool(scope.allow_private),
+        auth_secret=auth_secret,
         artifacts=tuple(
             ArtifactRef(
                 id=item.id,
