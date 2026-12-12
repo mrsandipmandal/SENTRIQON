@@ -10,25 +10,24 @@ The scan runs inside the ADR-0014 sandbox with no network. The
 vulnerability database is fetched on the host once into a cache
 folder (``trivy fs --download-db-only --cache-dir <folder>``).
 Trivy 0.58.0 stores the database in BoltDB and opens it
-read-write; a read-only bind fails with ``read-only file system``
-(probed 2026-12-11). So the host puts a hard-link *view* of the
-cache under ``/work/cache`` and passes that path as ``--cache-dir``:
-the database file shares its inode with the host cache (no 1.9 GiB
-copy), and BoltDB can lock and write its lock/meta pages in the
-writable work dir. A write through that path does reach the shared
-file, so ``execute`` checks the host file size and time after the
-run and refuses the result if either changed. Fixed argv carries ``--skip-db-update``,
-``--skip-check-update`` and ``--offline-scan`` so a scan never
-touches the network. Pinned Trivy 0.58.0 has no
-``--skip-version-check`` or ``--disable-telemetry`` flag (checked
-against ``trivy fs --help``); those two names are refused by the
-binary itself, so they are not sent.
+read-write; a plain read-only bind fails with ``read-only file
+system`` (probed 2026-12-11). So the sandbox binds the cache
+as an overlay at ``/ro/<cache name>`` (lower = host cache, never
+written; upper = a per-run folder outside ``/work``), and fixed
+argv passes that in-sandbox path as ``--cache-dir``. A post-run
+size and time check on the host file still guards the result.
+Fixed argv carries ``--skip-db-update``, ``--skip-check-update``
+and ``--offline-scan`` so a scan never touches the network.
+Pinned Trivy 0.58.0 has no ``--skip-version-check`` or
+``--disable-telemetry`` flag (checked against ``trivy fs --help``);
+those two names are refused by the binary itself, so they are
+not sent.
 """
 
 from __future__ import annotations
 
 import json
-import os
+import shutil
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -59,11 +58,8 @@ _SEVERITY = {
 }
 
 #: Host folder of the pre-fetched vulnerability database (ADR-0015).
-#: The scan sees a hard-link view of it under ``/work/cache``.
+#: Bound in the sandbox as an overlay (lower = this folder).
 TRIVY_DB_CACHE_DIR = Path.home() / ".local" / "sentriqon-tools" / "trivy-db-cache"
-
-#: File names Trivy keeps in its cache ``db`` folder (0.58.0).
-_DB_FILES = ("trivy.db", "metadata.json")
 
 
 def _db_cache_dir() -> Path:
@@ -81,39 +77,21 @@ def _require_db_cache() -> Path:
     return cache_dir
 
 
-def _link_db_cache(work_dir: Path) -> Path:
-    """Hard-link the host DB cache into ``<work_dir>/cache`` for the scan.
+def _overlay_dirs(work_parent: Path) -> tuple[Path, Path]:
+    """Per-run overlay upper and work dirs under ``work_parent``.
 
-    BoltDB opens the database read-write and needs a writable
-    folder. A hard link shares the inode, so this costs no disk
-    copy of the 1.9 GiB file, and the sandbox workspace check
-    does not count shared (hard-linked) files as fresh bytes. The link needs the work dir and the
-    cache on one filesystem, so the work dir lives next to the
-    cache folder (``<cache parent>/trivy-work/``), not under
-    ``/tmp``: this host's ``/tmp`` is a quota tmpfs and a copy
-    there fails, and a cross-device link fails too. If a link
-    still fails, the scan refuses with ``AdapterUnavailable``
-    instead of copying 1.9 GiB into the work dir.
+    The rest of the tree must be deleted after the run. Calls
+    here make a new folder. It must sit beside the run work dir,
+    not under it. The upper folder holds the tool writes. That
+    way, the work size watch does not count those bytes.
     """
-    source = _db_cache_dir() / "db"
-    view_db = work_dir / "cache" / "db"
-    view_db.mkdir(parents=True, exist_ok=True)
-    for name in _DB_FILES:
-        target = view_db / name
-        origin = source / name
-        if not origin.is_file():
-            continue  # old cache without metadata.json; trivy.db is the gate
-        if target.exists() or target.is_symlink():
-            target.unlink()
-        try:
-            os.link(origin, target)
-        except OSError as exc:
-            raise AdapterUnavailable(
-                "cannot link the trivy database cache into the work "
-                f"directory ({exc}); keep the work dir on the same "
-                "filesystem as the cache (ADR-0015)"
-            ) from exc
-    return work_dir / "cache"
+    work_parent.mkdir(parents=True, exist_ok=True)
+    base = Path(tempfile.mkdtemp(prefix="overlay-", dir=work_parent))
+    upper = base / "upper"
+    workdir = base / "work"
+    upper.mkdir(parents=True, exist_ok=True)
+    workdir.mkdir(parents=True, exist_ok=True)
+    return upper, workdir
 
 
 def _unpack_artifact(artifact_path: Path, dest: Path) -> None:
@@ -134,6 +112,40 @@ def _unpack_artifact(artifact_path: Path, dest: Path) -> None:
 def _cache_state(cache_dir: Path) -> tuple[int, int]:
     stat = (cache_dir / "db" / "trivy.db").stat()
     return stat.st_size, stat.st_mtime_ns
+
+
+def _rm_overlay_tree(path: Path) -> None:
+    """Delete the tree; overlayfs leaves a mode-000 ``work/work`` dir.
+
+    A plain ``rmtree`` cannot enter it. Making it traversable
+    first (the tree is ours) lets the delete finish. Any entry
+    that still fails is removed by name from its parent.
+    """
+    if not path.exists():
+        return
+    for entry in sorted(path.rglob("*"), key=lambda p: len(p.parts), reverse=True):
+        try:
+            entry.chmod(0o700)
+        except OSError:
+            pass
+        try:
+            if entry.is_dir() and not entry.is_symlink():
+                entry.rmdir()
+            else:
+                entry.unlink()
+        except OSError:
+            try:
+                entry.parent.chmod(0o700)
+                if entry.is_dir() and not entry.is_symlink():
+                    entry.rmdir()
+                else:
+                    entry.unlink()
+            except OSError:
+                pass
+    try:
+        path.rmdir()
+    except OSError:
+        pass
 
 
 class TrivyAdapter(ScannerAdapter):
@@ -198,12 +210,13 @@ class TrivyAdapter(ScannerAdapter):
         before = _cache_state(cache_dir)
         work_parent = cache_dir.parent / "trivy-work"
         work_parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix="trivy-", dir=work_parent) as tmp:
-            tmp_path = Path(tmp)
+        tmp_path = Path(tempfile.mkdtemp(prefix="trivy-run-", dir=work_parent))
+        overlay_dir = tmp_path.parent / ("trivy-overlay-" + tmp_path.name)
+        try:
             _unpack_artifact(Path(job.artifacts[0].path), tmp_path / "input")
-            cache_arg = str(_link_db_cache(tmp_path))
+            upper, owork = _overlay_dirs(overlay_dir)
             report_path = str(tmp_path / "trivy.json")
-            argv = self.build_argv(job, report_path, cache_arg)
+            argv = self.build_argv(job, report_path, str(cache_dir))
             scan_argv = [
                 str(tmp_path / "input") if token == job.artifacts[0].path else token
                 for token in argv
@@ -213,17 +226,32 @@ class TrivyAdapter(ScannerAdapter):
                 tool_path=Path(scan_argv[0]),
                 work_dir=tmp_path,
                 input_path=Path(job.artifacts[0].path),
+                overlay_dir=cache_dir,
+                overlay_upper=upper,
+                overlay_workdir=owork,
                 timeout=job.max_duration_seconds,
                 allow_unsandboxed=not load_settings().sandbox_binary_tools,
             )
-            if _cache_state(cache_dir) != before:
+            if result.returncode != 0:
+                raise RuntimeError(f"tool exited {result.returncode}: {result.stderr[:500]}")
+            data = json.loads(Path(report_path).read_text(encoding="utf-8"))
+        finally:
+            # No code path may skip the host cache guard below.
+            changed = _cache_state(cache_dir) != before
+            shutil.rmtree(tmp_path, ignore_errors=True)
+            try:
+                _rm_overlay_tree(overlay_dir)
+            except OSError:
+                pass
+            try:
+                overlay_dir.rmdir()
+            except OSError:
+                pass
+            if changed:
                 raise RuntimeError(
                     "trivy scan modified the host vulnerability database; "
                     "refusing the result (ADR-0015)"
                 )
-            if result.returncode != 0:
-                raise RuntimeError(f"tool exited {result.returncode}: {result.stderr[:500]}")
-            data = json.loads(Path(report_path).read_text(encoding="utf-8"))
         return parse_trivy_report(data)
 
 

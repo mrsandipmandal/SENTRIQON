@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sentriqon_api.config import load_settings
 from sentriqon_api.db.models import Finding, FindingEvidence, Tenant, ToolRun
 from sentriqon_api.scanning import sandbox
-from sentriqon_api.scanning.adapters.trivy_scan import TrivyAdapter
+from sentriqon_api.scanning.adapters.trivy_scan import TrivyAdapter, _overlay_dirs
 from sentriqon_api.scanning.sandbox import (
     MemoryCapUnavailable,
     WorkspaceLimitExceeded,
@@ -464,6 +464,112 @@ def test_sandbox_binds_ro_dir_read_only_and_rewrites_token(tmp_path: Path) -> No
     assert "db-bytes" in result.stdout
     assert "RO_DENIED" in result.stdout
     assert not (db_cache / "db" / "new").exists()
+
+
+def test_sandbox_overlay_bind_keeps_host_cache_and_rewrites_token(tmp_path: Path) -> None:
+    """Overlay bind: token rewrite, writes land in upper, host file unchanged."""
+    if not sandbox_available():
+        pytest.skip("bwrap not available on this host")
+    tool_dir = tmp_path / "tools"
+    tool_dir.mkdir()
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    db_cache = tmp_path / "trivy-db-cache"
+    (db_cache / "db").mkdir(parents=True)
+    db_file = db_cache / "db" / "trivy.db"
+    db_file.write_bytes(b"db-bytes")
+    before = (db_file.stat().st_size, db_file.stat().st_mtime_ns)
+    overlay_parent = tmp_path / "trivy-overlay"
+    upper, owork = _overlay_dirs(overlay_parent)
+    script = tool_dir / "probe"
+    script.write_text(
+        "#!/bin/sh\n"
+        "cache=''\n"
+        "prev=''\n"
+        'for a in "$@"; do\n'
+        '  if [ "$prev" = "--cache-dir" ]; then cache="$a"; fi\n'
+        '  prev="$a"\n'
+        "done\n"
+        'echo "CACHE=$cache"\n'
+        'cat "$cache/db/trivy.db"\n'
+        'echo wrote > "$cache/db/new"\n'
+        'echo upper > "$cache/db/trivy.db"\n',
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    result = run_sandboxed(
+        [str(script), "--cache-dir", str(db_cache)],
+        tool_path=script,
+        work_dir=work_dir,
+        overlay_dir=db_cache,
+        overlay_upper=upper,
+        overlay_workdir=owork,
+        timeout=20,
+    )
+    assert result.sandboxed is True
+    assert result.returncode == 0
+    assert "CACHE=/ro/trivy-db-cache" in result.stdout
+    assert "db-bytes" in result.stdout
+    assert db_file.read_bytes() == b"db-bytes"
+    assert (db_file.stat().st_size, db_file.stat().st_mtime_ns) == before
+    assert not (db_cache / "db" / "new").exists()
+    assert (upper / "db" / "new").exists()
+    assert (upper / "db" / "trivy.db").read_bytes() == b"upper\n"
+
+
+def test_sandbox_overlay_refuses_upper_inside_work_dir(tmp_path: Path) -> None:
+    """Upper under /work would bypass the workspace size watch; refuse it."""
+    if not sandbox_available():
+        pytest.skip("bwrap not available on this host")
+    from sentriqon_api.scanning.contracts import AdapterUnavailable
+
+    tool = tmp_path / "tool"
+    tool.write_text("#!/bin/sh\n", encoding="utf-8")
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    upper = work_dir / "upper"
+    upper.mkdir()
+    owork = tmp_path / "owork"
+    owork.mkdir()
+    db_cache = tmp_path / "cache"
+    db_cache.mkdir()
+    with pytest.raises(AdapterUnavailable, match="outside the work dir"):
+        build_sandbox_argv(
+            [str(tool), "--cache-dir", str(db_cache)],
+            tool_path=tool,
+            work_dir=work_dir,
+            overlay_dir=db_cache,
+            overlay_upper=upper,
+            overlay_workdir=owork,
+        )
+
+
+def test_sandbox_overlay_refuses_ro_dir_together(tmp_path: Path) -> None:
+    """Overlay and ro_dir together must refuse, not pick one silently."""
+    if not sandbox_available():
+        pytest.skip("bwrap not available on this host")
+    from sentriqon_api.scanning.contracts import AdapterUnavailable
+
+    tool = tmp_path / "tool"
+    tool.write_text("#!/bin/sh\n", encoding="utf-8")
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    upper = tmp_path / "upper"
+    upper.mkdir()
+    owork = tmp_path / "owork"
+    owork.mkdir()
+    db_cache = tmp_path / "cache"
+    db_cache.mkdir()
+    with pytest.raises(AdapterUnavailable, match="mutually exclusive"):
+        build_sandbox_argv(
+            [str(tool), "--cache-dir", str(db_cache)],
+            tool_path=tool,
+            work_dir=work_dir,
+            ro_dir=db_cache,
+            overlay_dir=db_cache,
+            overlay_upper=upper,
+            overlay_workdir=owork,
+        )
 
 
 def test_fake_checkov_unpacks_and_reads_nested_report(
