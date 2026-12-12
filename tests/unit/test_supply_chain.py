@@ -268,15 +268,26 @@ def test_trivy_argv_is_fixed_and_binary_free_errors_are_clean(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     adapter = TrivyAdapter()
+    db_cache = tmp_path / "trivy-db-cache"
+    (db_cache / "db").mkdir(parents=True)
+    (db_cache / "db" / "trivy.db").write_bytes(b"db")
+    monkeypatch.setattr("sentriqon_api.scanning.adapters.trivy_scan.TRIVY_DB_CACHE_DIR", db_cache)
     data = _zip({"src/app.py": "x = 1\n"})
     artifact = _ref(tmp_path, "source", "source.zip", data)
     monkeypatch.setattr(
         "sentriqon_api.scanning.adapters.trivy_scan.toolchain_status",
         lambda pid: ("/usr/bin/trivy", "0.58.0"),
     )
-    argv = adapter.build_argv(_job((artifact,)), "/tmp/trivy.json")
+    argv = adapter.build_argv(_job((artifact,)), "/tmp/trivy.json", str(db_cache))
     assert argv[1] == "fs"
     assert "--scanners" in argv
+    assert "--cache-dir" in argv
+    assert str(db_cache) in argv
+    assert "--skip-db-update" in argv
+    assert "--skip-check-update" in argv
+    assert "--offline-scan" in argv
+    assert "--skip-version-check" not in argv
+    assert "--disable-telemetry" not in argv
     assert argv[-1] == artifact.path
     assert "shell" not in argv
 
@@ -284,7 +295,23 @@ def test_trivy_argv_is_fixed_and_binary_free_errors_are_clean(
         "sentriqon_api.scanning.adapters.trivy_scan.toolchain_status", lambda pid: (None, None)
     )
     with pytest.raises(AdapterUnavailable):
-        adapter.build_argv(_job((artifact,)), "/tmp/trivy.json")
+        adapter.build_argv(_job((artifact,)), "/tmp/trivy.json", str(db_cache))
+
+
+def test_trivy_argv_refuses_without_fetched_db(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    missing = tmp_path / "no-db-cache"
+    monkeypatch.setattr("sentriqon_api.scanning.adapters.trivy_scan.TRIVY_DB_CACHE_DIR", missing)
+    monkeypatch.setattr(
+        "sentriqon_api.scanning.adapters.trivy_scan.toolchain_status",
+        lambda pid: ("/usr/bin/trivy", "0.58.0"),
+    )
+    adapter = TrivyAdapter()
+    data = _zip({"src/app.py": "x = 1\n"})
+    ref = _ref(tmp_path, "source", "source.zip", data)
+    with pytest.raises(AdapterUnavailable, match="vulnerability database is not fetched"):
+        adapter.build_argv(_job((ref,)), "/tmp/trivy.json", "x")
 
 
 def test_tool_report_parsers() -> None:
@@ -325,6 +352,24 @@ def test_tool_report_parsers() -> None:
         }
     )
     assert checkov[0].category == "iac_misconfiguration"
+
+
+def test_checkov_report_reader_accepts_nested_results_file(tmp_path: Path) -> None:
+    """Real Checkov writes results under the output path directory."""
+    from sentriqon_api.scanning.adapters.checkov_scan import _read_checkov_report
+
+    report_path = tmp_path / "checkov.json"
+    nested_dir = tmp_path / "checkov.json"
+    nested_dir.mkdir(exist_ok=True)
+    (nested_dir / "results_json.json").write_text('{"results": {"failed_checks": []}}')
+    text = _read_checkov_report(tmp_path, report_path)
+    assert json.loads(text) == {"results": {"failed_checks": []}}
+
+    (nested_dir / "results_json.json").unlink()
+    nested_dir.rmdir()
+    report_path.write_text('{"results": {"failed_checks": []}}')
+    text = _read_checkov_report(tmp_path, report_path)
+    assert json.loads(text) == {"results": {"failed_checks": []}}
 
     semgrep = parse_semgrep_report(
         {

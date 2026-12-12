@@ -4,10 +4,13 @@ Bounded lab slice for one worker host (this computer). Bubblewrap
 (``bwrap``) is the execution boundary for external tools. The child sees
 read-only ``/usr``, ``/lib``, ``/lib64``, ``/etc``; only its own binary
 file at ``/opt/tools/<name>``; only the one artifact file at
-``/input/<name>``; and the run work directory read-write at ``/work`` (its
-report file). It has no network namespace, no home directory, and a clean
-environment. Sibling files next to the artifact are not bound, so a tool
-cannot read them.
+``/input/<name>``; optionally one extra read-only directory at
+``/ro/<name>``; and the run work
+directory read-write at ``/work`` (its
+report file). The Trivy adapter does not bind its database cache
+as ``/ro``: BoltDB refuses a read-only open, so the adapter puts
+a hard-link view of the cache under ``/work/cache`` instead (see
+``adapters/trivy_scan.py``).
 
 Limits for every sandboxed run:
 
@@ -92,15 +95,18 @@ def build_sandbox_argv(
     tool_path: Path,
     work_dir: Path | None = None,
     input_path: Path | None = None,
+    ro_dir: Path | None = None,
 ) -> list[str]:
     """Wrap a fixed adapter argv in ``bwrap``.
 
     Only the binary file itself binds (read-only, at
     ``/opt/tools/<name>``) and only the one artifact file binds
-    (read-only, at ``/input/<name>``). When ``work_dir`` is given, the
+    (read-only, at     ``/input/<name>``). When ``work_dir`` is given, the
     whole work directory binds read-write at ``/work``: adapters write
     only their report file there, and the host reads that file back
-    after the run. Version probes pass no work directory and no input
+    after the run. When ``ro_dir`` is given, that directory binds
+    read-only at ``/ro/<name>`` and an argv token equal to it (or under
+    it) is rewritten to the in-sandbox path. Version probes pass no work directory and no input
     file. Every other argv token passes through unchanged, so scoped
     values such as hosts and ports keep their exact form. A token
     outside the three binds never reaches the tool as a host path:
@@ -115,6 +121,7 @@ def build_sandbox_argv(
     tool_path = tool_path.resolve()
     work_dir = work_dir.resolve() if work_dir is not None else None
     input_path = input_path.resolve() if input_path is not None else None
+    ro_dir = ro_dir.resolve() if ro_dir is not None else None
     rewritten: list[str] = []
     for index, token in enumerate(argv):
         resolved = Path(token).resolve()
@@ -132,6 +139,10 @@ def build_sandbox_argv(
         elif work_dir is not None and _under(resolved, work_dir) is not None:
             rel = resolved.relative_to(work_dir)
             rewritten.append(f"/work/{rel.as_posix()}" if rel != Path(".") else "/work")
+        elif ro_dir is not None and _under(resolved, ro_dir) is not None:
+            rel = resolved.relative_to(ro_dir)
+            base = f"/ro/{ro_dir.name}"
+            rewritten.append(base if rel == Path(".") else f"{base}/{rel.as_posix()}")
         else:
             rewritten.append(token)
     binds: list[str] = [
@@ -145,6 +156,9 @@ def build_sandbox_argv(
         binds.extend(["--dir", "/input", "--ro-bind", str(input_path), f"/input/{input_path.name}"])
     if work_dir is not None:
         binds.extend(["--bind", str(work_dir), "/work"])
+    if ro_dir is not None:
+        binds.extend(["--dir", "/ro"])
+        binds.extend(["--ro-bind", str(ro_dir), f"/ro/{ro_dir.name}"])
     return [
         bwrap,
         "--ro-bind",
@@ -187,10 +201,6 @@ def build_sandbox_argv(
     ]
 
 
-def memory_cap_available() -> bool:
-    return shutil.which("systemd-run") is not None
-
-
 def _memory_capped(argv: list[str]) -> list[str]:
     """Wrap ``argv`` in a systemd user scope with a 1 GiB memory cap.
 
@@ -216,22 +226,48 @@ def _memory_capped(argv: list[str]) -> list[str]:
 
 
 def _workspace_bytes(work_dir: Path) -> int:
+    """Bytes the tool wrote under ``/work``, fresh files only.
+
+    A file with more than one hard link (``st_nlink > 1``) is not
+    fresh workspace: its inode is shared with a file outside
+    ``/work`` (the Trivy adapter links its 1.9 GiB database in;
+    see ``adapters/trivy_scan.py``). Counting it would charge the
+    host's own shared file against the tool. Symlinks never count
+    (their targets are not followed). A tool that hard-links in a
+    huge file gains nothing: the shared inode stays host-owned,
+    links from inside ``/work`` to a fresh file still count the
+    fresh file once, and the cap bounds all fresh bytes.
+    """
     total = 0
+    seen: set[tuple[int, int]] = set()
     for path in work_dir.rglob("*"):
         try:
             if path.is_file() and not path.is_symlink():
-                total += path.stat().st_size
+                stat_result = path.stat()
+                if stat_result.st_nlink > 1:
+                    continue  # shared inode with outside /work; not fresh
+                key = (stat_result.st_dev, stat_result.st_ino)
+                if key in seen:
+                    continue
+                seen.add(key)
+                total += stat_result.st_size
         except OSError:
             continue  # the tool may delete or replace files mid-run
     return total
 
 
 def _kill_process_group(process: subprocess.Popen[str]) -> None:
-    """Kill the whole run (systemd scope leader + bwrap + tool)."""
+    """Kill the whole run (systemd scope leader + bwrap + tool).
+
+    Sends SIGTERM to the group, waits briefly, then SIGKILL. If the
+    leader already exited, the group may still hold children, so a
+    ``ProcessLookupError`` on the first signal falls through to the
+    kill as well.
+    """
     try:
         os.killpg(process.pid, signal.SIGTERM)
     except (ProcessLookupError, PermissionError):
-        return
+        pass
     try:
         process.wait(timeout=2)
         return
@@ -326,25 +362,30 @@ def run_sandboxed(
     tool_path: Path,
     work_dir: Path | None = None,
     input_path: Path | None = None,
+    ro_dir: Path | None = None,
     timeout: int,
     allow_unsandboxed: bool = False,
 ) -> SandboxResult:
     """Run one fixed argv, sandboxed when ``bwrap`` exists.
 
     Raises ``AdapterUnavailable`` (or ``MemoryCapUnavailable``) when the
-    sandbox or the memory cap is not available and the caller has not
+    sandbox is not available and the caller has not
     allowed the development fallback. Raises
     ``WorkspaceLimitExceeded`` when the report workspace passes the
-    500 MiB cap during the run; the run is killed, not only reported
-    after it. The effective timeout is the smaller of ``timeout`` and
-    ``MAX_RUN_SECONDS``.
+    500 MiB cap during the run (poll kill) or at the post-run check;
+    see ``_run_with_workspace_watch``. The effective timeout is the
+    smaller of ``timeout`` and ``MAX_RUN_SECONDS``.
     """
     effective_timeout = max(1, min(int(timeout), MAX_RUN_SECONDS))
     if sandbox_available():
         result = _run_with_workspace_watch(
             _memory_capped(
                 build_sandbox_argv(
-                    argv, tool_path=tool_path, work_dir=work_dir, input_path=input_path
+                    argv,
+                    tool_path=tool_path,
+                    work_dir=work_dir,
+                    input_path=input_path,
+                    ro_dir=ro_dir,
                 )
             ),
             work_dir=work_dir,

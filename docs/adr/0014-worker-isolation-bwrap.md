@@ -88,6 +88,35 @@ is a later decision, not part of this slice.
    state, so no scan can start unsandboxed. Tests prove: a version
    probe cannot read a host secret file, and a probe with no
    ``systemd-run`` keeps the pin behaviour above.
+9. **Script tools cannot answer a solo-file probe (checked
+   2026-12-11).** The decision-8 probe binds only the one tool
+   file. Three catalog tools are scripts that need sibling files,
+   so a solo probe cannot print their real version:
+   - ``tls`` (``testssl.sh --version``): without its ``etc/``
+     cipher-mapping files it prints "No cipher mapping file
+     found" and waits for interactive confirmation; the probe
+     gets no version token from the banner. (Publisher README:
+     "The pure testssl.sh doesn't work by itself.")
+   - ``zap`` (``zap-baseline.py --version``): the script imports
+     the ``zapv2`` Python package at line 56, before it reads any
+     argument. Solo it dies with ``ModuleNotFoundError``; the
+     first version-looking token in that traceback is the line
+     number, so the probe would report a wrong token, not the
+     pin. ``zap.sh`` likewise needs the full ZAP install tree.
+   - ``schemathesis`` (``schemathesis run --help``): the command
+     is a console script that imports the ``schemathesis``
+     Python package. Solo it dies with ``ModuleNotFoundError``,
+     and the first token in the traceback is a line number
+     again.
+   Effect today: ``health()`` shows these tools available with
+   their pin (a wrong token would instead show unavailable with
+   a bogus "found" version — worse). The limit is recorded
+   here, not hidden. Binding what the probe needs (the
+   ``etc/`` folder for testssl.sh, the ``zapv2`` package, the
+   ``schemathesis`` package) is a separate change with its own
+   review; the scan paths for all three tools already refuse in
+   ``execute()`` until the scoped-network decision, so no scan
+   can run unsandboxed through this gap.
 
 ## Consequences and known gaps
 
@@ -122,3 +151,12 @@ is a later decision, not part of this slice.
   there (decision 8).
 - No real tool is installed by this slice. A live run still needs the
   install-location and download decision (§25).
+- Script-tool probes (decision 9): ``testssl.sh``, ``zap`` and
+  ``schemathesis`` cannot prove their version from a solo-file
+  sandbox bind. ``health()`` may show them available with the pin
+  while the probe actually failed. Fix path (separate change):
+  bind each tool's required siblings for the probe, or make the
+  probe treat any output that is not a plausible version as
+  no-version. None of the three can run a scan until the
+  scoped-network decision, so this gap cannot produce an
+  unsandboxed scan.

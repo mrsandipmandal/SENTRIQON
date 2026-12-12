@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from sentriqon_api.config import load_settings
+from sentriqon_api.scanning.artifacts.source_archive import read_source_archive
 from sentriqon_api.scanning.contracts import (
     AdapterHealth,
     JobSpec,
@@ -73,6 +74,9 @@ class CheckovAdapter(ScannerAdapter):
         )
         if not job.artifacts:
             raise ValueError("Checkov requires at least one uploaded artifact")
+        # Checkov scans a directory. The artifact file binds read-only
+        # as /input/<name>; the host unpacks it into /work/input, and
+        # `execute` rewrites the scan path to /work/input.
         return [
             binary,
             "-d",
@@ -84,26 +88,67 @@ class CheckovAdapter(ScannerAdapter):
             "--output-file-path",
             report_path,
             "--quiet",
+            "--soft-fail",
         ]
 
     def execute(self, job: JobSpec, guard: EgressGuard) -> list[RawFinding]:
         del guard
         self.validate_config(job)
         with tempfile.TemporaryDirectory(prefix="checkov-") as tmp:
-            report_path = str(Path(tmp) / "checkov.json")
+            tmp_path = Path(tmp)
+            _unpack_artifact(Path(job.artifacts[0].path), tmp_path / "input")
+            report_path = str(tmp_path / "checkov.json")
             argv = self.build_argv(job, report_path)
+            scan_argv = [
+                str(tmp_path / "input") if token == job.artifacts[0].path else token
+                for token in argv
+            ]
             result = run_sandboxed(
-                argv,
-                tool_path=Path(argv[0]),
-                work_dir=Path(tmp),
+                scan_argv,
+                tool_path=Path(scan_argv[0]),
+                work_dir=tmp_path,
                 input_path=Path(job.artifacts[0].path),
                 timeout=job.max_duration_seconds,
                 allow_unsandboxed=not load_settings().sandbox_binary_tools,
             )
             if result.returncode != 0:
                 raise RuntimeError(f"tool exited {result.returncode}: {result.stderr[:500]}")
-            data = json.loads(Path(report_path).read_text(encoding="utf-8"))
+            data = json.loads(_read_checkov_report(tmp_path, Path(report_path)))
         return parse_checkov_report(data)
+
+
+def _unpack_artifact(artifact_path: Path, dest: Path) -> None:
+    """Unpack the stored artifact into ``dest`` for a directory scan.
+
+    Reuses the supply-chain reader: links, devices, oversize
+    members, and unsafe ``..`` names are refused before anything is
+    written. Only regular files land on disk, under the lab caps
+    (10k members, 8 MiB per file, 64 MiB total).
+    """
+    members = read_source_archive(artifact_path.read_bytes())
+    for member in members:
+        target = dest / member.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(member.data)
+
+
+def _read_checkov_report(work_dir: Path, report_path: Path) -> str:
+    """Read the JSON report Checkov wrote under ``/work``.
+
+    Real Checkov 3.2.0 treats ``--output-file-path`` as a directory:
+    it writes ``<report_path>/results_json.json``. When the report
+    file itself exists, read it; otherwise read that nested file.
+    Both paths stay inside the run work directory.
+
+    The fixed argv carries ``--soft-fail``: real Checkov exits 1
+    when it finds failed checks, which is a normal result, not a
+    run failure. Only a non-zero exit without ``--soft-fail``
+    (missing report, crash) is treated as a failure by ``execute``.
+    """
+    if report_path.is_file():
+        return report_path.read_text(encoding="utf-8")
+    nested = work_dir / report_path.name / "results_json.json"
+    return nested.read_text(encoding="utf-8")
 
 
 def _iter_results(data: Any) -> list[dict[str, Any]]:
