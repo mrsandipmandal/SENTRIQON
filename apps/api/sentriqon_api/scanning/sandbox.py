@@ -145,7 +145,12 @@ def build_sandbox_argv(
     overlay_dir = overlay_dir.resolve() if overlay_dir is not None else None
     overlay_upper = overlay_upper.resolve() if overlay_upper is not None else None
     overlay_workdir = overlay_workdir.resolve() if overlay_workdir is not None else None
+    # One host folder binds at /ro/<name>: the plain read-only bind
+    # (ro_dir) or the overlay lower (overlay_dir). The two forms are
+    # mutually exclusive.
+    ro_base: Path | None = ro_dir
     if overlay_dir is not None:
+        ro_base = overlay_dir
         if overlay_upper is None or overlay_workdir is None:
             raise AdapterUnavailable("overlay bind needs overlay_upper and overlay_workdir")
         if ro_dir is not None:
@@ -174,13 +179,9 @@ def build_sandbox_argv(
         elif work_dir is not None and _under(resolved, work_dir) is not None:
             rel = resolved.relative_to(work_dir)
             rewritten.append(f"/work/{rel.as_posix()}" if rel != Path(".") else "/work")
-        elif ro_dir is not None and _under(resolved, ro_dir) is not None:
-            rel = resolved.relative_to(ro_dir)
-            base = f"/ro/{ro_dir.name}"
-            rewritten.append(base if rel == Path(".") else f"{base}/{rel.as_posix()}")
-        elif overlay_dir is not None and _under(resolved, overlay_dir) is not None:
-            rel = resolved.relative_to(overlay_dir)
-            base = f"/ro/{overlay_dir.name}"
+        elif ro_base is not None and _under(resolved, ro_base) is not None:
+            rel = resolved.relative_to(ro_base)
+            base = f"/ro/{ro_base.name}"
             rewritten.append(base if rel == Path(".") else f"{base}/{rel.as_posix()}")
         else:
             rewritten.append(token)
@@ -195,23 +196,22 @@ def build_sandbox_argv(
         binds.extend(["--dir", "/input", "--ro-bind", str(input_path), f"/input/{input_path.name}"])
     if work_dir is not None:
         binds.extend(["--bind", str(work_dir), "/work"])
-    if ro_dir is not None:
+    if ro_base is not None:
         binds.extend(["--dir", "/ro"])
-        binds.extend(["--ro-bind", str(ro_dir), f"/ro/{ro_dir.name}"])
-    if overlay_dir is not None:
-        if overlay_upper is None or overlay_workdir is None:
-            raise AdapterUnavailable("overlay bind needs overlay_upper and overlay_workdir")
-        binds.extend(["--dir", "/ro"])
-        binds.extend(
-            [
-                "--overlay-src",
-                str(overlay_dir),
-                "--overlay",
-                str(overlay_upper),
-                str(overlay_workdir),
-                f"/ro/{overlay_dir.name}",
-            ]
-        )
+        if overlay_dir is not None:
+            # overlay_upper/overlay_workdir are set (checked above).
+            binds.extend(
+                [
+                    "--overlay-src",
+                    str(overlay_dir),
+                    "--overlay",
+                    str(overlay_upper),
+                    str(overlay_workdir),
+                    f"/ro/{overlay_dir.name}",
+                ]
+            )
+        else:
+            binds.extend(["--ro-bind", str(ro_base), f"/ro/{ro_base.name}"])
     return [
         bwrap,
         "--ro-bind",

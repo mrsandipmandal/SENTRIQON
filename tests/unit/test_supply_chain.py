@@ -14,7 +14,11 @@ import pytest
 from sentriqon_api.scanning.adapters.checkov_scan import CheckovAdapter, parse_checkov_report
 from sentriqon_api.scanning.adapters.semgrep_scan import SemgrepAdapter, parse_semgrep_report
 from sentriqon_api.scanning.adapters.supply_chain_static import SupplyChainStaticAdapter
-from sentriqon_api.scanning.adapters.trivy_scan import TrivyAdapter, parse_trivy_report
+from sentriqon_api.scanning.adapters.trivy_scan import (
+    TrivyAdapter,
+    _remove_tree,
+    parse_trivy_report,
+)
 from sentriqon_api.scanning.artifacts.container import ArtifactError
 from sentriqon_api.scanning.artifacts.source_archive import read_source_archive
 from sentriqon_api.scanning.cloud import CloudValidationError, parse_sbom
@@ -338,6 +342,61 @@ def test_trivy_argv_sends_skips_and_cache_dir(
     assert "--skip-version-check" not in argv
     assert "--disable-telemetry" not in argv
     assert artifact.path in argv
+
+
+def test_remove_tree_deletes_nested_mode_000_folder(tmp_path: Path) -> None:
+    """Cleanup must enter a mode-000 folder the first listing cannot see."""
+    root = tmp_path / "run"
+    blocked = root / "work" / "work"
+    blocked.mkdir(parents=True)
+    (blocked / "leaf.txt").write_text("x\n", encoding="utf-8")
+    blocked.chmod(0o000)
+    (root / "work").chmod(0o000)
+    _remove_tree(root)
+    assert not root.exists()
+
+
+def test_remove_tree_unlinks_link_without_chmodding_target(tmp_path: Path) -> None:
+    """A link in the tree goes; the host file it points to keeps its mode."""
+    target = tmp_path / "host.txt"
+    target.write_text("host\n", encoding="utf-8")
+    target.chmod(0o644)
+    root = tmp_path / "run"
+    root.mkdir()
+    (root / "link").symlink_to(target)
+    _remove_tree(root)
+    assert not root.exists()
+    assert target.read_text(encoding="utf-8") == "host\n"
+    assert target.stat().st_mode & 0o777 == 0o644
+
+
+def test_trivy_execute_refuses_and_cleans_up_when_guard_read_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A failed guard read refuses the result; cleanup still runs."""
+    db_cache = tmp_path / "trivy-db-cache"
+    (db_cache / "db").mkdir(parents=True)
+    (db_cache / "db" / "trivy.db").write_bytes(b"db")
+    monkeypatch.setattr("sentriqon_api.scanning.adapters.trivy_scan.TRIVY_DB_CACHE_DIR", db_cache)
+    monkeypatch.setattr(
+        "sentriqon_api.scanning.adapters.trivy_scan.toolchain_status",
+        lambda pid: ("/usr/bin/trivy", "0.58.0"),
+    )
+    calls = {"n": 0}
+
+    def flaky_state(_cache_dir: Path) -> tuple[int, int]:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return (2, 123)  # the before value
+        raise OSError("guard read failed")
+
+    monkeypatch.setattr("sentriqon_api.scanning.adapters.trivy_scan._cache_state", flaky_state)
+    data = _zip({"src/app.py": "x = 1\n"})
+    artifact = _ref(tmp_path, "source", "source.zip", data)
+    work_parent = db_cache.parent / "trivy-work"
+    with pytest.raises(RuntimeError, match="modified the host vulnerability database"):
+        TrivyAdapter().execute(_job((artifact,)), _guard())
+    assert not work_parent.exists() or not any(work_parent.iterdir())
 
 
 def test_tool_report_parsers() -> None:

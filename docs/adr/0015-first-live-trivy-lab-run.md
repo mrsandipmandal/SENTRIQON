@@ -1,6 +1,6 @@
 # ADR-0015: First live Trivy lab run — install place, download and hash check, scope limits
 
-- **Status:** Accepted for install place and scope limits (install done 2026-12-11; DB bind and first live scan done 2026-12-12 — see addenda)
+- **Status:** Accepted for install place and scope limits (install done 2026-12-11; DB bind and first live scan done 2026-12-12; overlay bind replaces the hard-link form — see addenda)
 - **Date:** 2026-12-11
 - **Phase:** Roadmap Step 1.1 follow-up (§9.1, §9.2, §9.4, §25)
 - **Spec refs:** §9.1 (plugin lifecycle), §9.2 (manifest), §9.4 (plugin
@@ -276,7 +276,59 @@ relaxed for it.
   tool, 300 s scope. Temp artifact dir and work dir deleted after
   the run. No commit, no push.
 
-## What approval means
+## Addendum 2026-12-12 — overlay bind replaces the hard-link form
+
+- **Why BoltDB needs the overlay:** the Trivy database is BoltDB.
+  BoltDB opens its file read-write, so a plain read-only bind fails
+  live with `failed to open db: ... read-only file system`. Pinned
+  Trivy 0.58.0 has no read-only switch for the database. The scan
+  must write somewhere; the form below gives it a write place that
+  is not the host file.
+- **Hard-link form replaced:** the hard-link view in the addendum
+  above put host files inside `/work` as links to the same host
+  inode. A write through a link reaches the host file, so that
+  form needed the size and time guard to refuse the result after
+  the fact. The overlay form removes that shared inode.
+- **Overlay bind:** the sandbox binds the host cache at
+  `/ro/<name>` as an overlay:
+  `--overlay-src <host cache> --overlay <upper> <workdir> /ro/<name>`.
+  The lower layer is the host cache folder. The tool never writes
+  the lower layer. Tool writes land in the upper folder. The upper
+  folder is a fresh per-run folder outside `/work`, next to the run
+  work dir under `<cache parent>/trivy-work/`
+  (`trivy-overlay-<run>/`). The work dir for the overlay sits
+  beside the upper folder and must be empty and on the same
+  filesystem. The fixed argv `--cache-dir` token is rewritten to
+  the in-sandbox `/ro/<name>` path, as with the plain `ro_dir` bind.
+- **Cost:** a write to the database copies the file up into the
+  upper folder. For this cache that copy is about 1.9 GiB. The
+  upper folder must sit on real disk, not on `/tmp`: this host's
+  `/tmp` is a quota tmpfs, and the copy-up fails there with a disk
+  quota error. The folders next to the cache are on real disk.
+- **Bounds kept:** the sandbox refuses an overlay upper inside the
+  work dir, because writes there would bypass the `/work` size
+  watch. It also refuses the overlay form together with `ro_dir`,
+  and an overlay lower with no upper or work dir. The upper bytes
+  are the tool's own writes outside `/work`, so the `/work` size
+  watch does not count them; the caller deletes the folders after
+  the run (below). The host size and time guard on `db/trivy.db`
+  stays as a backup: it runs in `finally`, every path, and refuses
+  the result if the host file changed. No gate, scope, or sandbox
+  limit changed.
+- **Cleanup of the overlay folders:** after the run the caller
+  deletes the per-run overlay tree. Overlayfs leaves a `work/work`
+  folder with mode `000`. A plain delete cannot enter that folder.
+  The cleanup code (`_remove_tree`) walks the tree top-down: it
+  makes one folder traversable (mode `0700`), goes inside it,
+  clears its children, then removes it. A link is removed as a
+  link; its target is never followed or made traversable. The
+  cleanup runs in `finally`, so a failed scan still cleans up. A
+  failed delete raises instead of leaving folders behind in
+  silence, and a failed host guard read counts as a host change
+  and refuses the result. A live run
+  with real Trivy 0.58.0 through `TrivyAdapter.execute` returned
+  the same 5 findings, host DB size and time unchanged, and no
+  leftover overlay folders.
 
 Approving this ADR authorizes exactly one thing: the download,
 hash check, and install in section 2, at the place in section 1.
