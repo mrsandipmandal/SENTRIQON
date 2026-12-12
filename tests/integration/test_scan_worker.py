@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -20,7 +21,7 @@ from sentriqon_api.db.models import (
 from sentriqon_api.scanning.egress import EgressGuard
 from sentriqon_api.scanning.reports import generate_report
 from sentriqon_api.scanning.worker import run_scan
-from sentriqon_api.services import approvals, scopes, targets
+from sentriqon_api.services import approvals, inventory, scopes, targets
 from sentriqon_api.services.scans import start_scan
 from sentriqon_api.services.scopes import attach_authorization
 
@@ -207,3 +208,86 @@ def test_html_report_renders_findings(
         assert report.format == "html"
         assert "<table" in report.content
         assert "Missing security headers" in report.content
+
+
+def test_worker_fails_scan_when_secret_resolution_fails(
+    session_factory: sessionmaker[Session],
+    admin: tuple[Tenant, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A bad secret reference ends the scan as failed, not stuck queued."""
+    tenant, _ = admin
+    monkeypatch.delenv("SQ_WORKER_SECRET", raising=False)
+    with session_factory() as session:
+        target = targets.register_target(
+            session, tenant_id=tenant.id, kind="web", value="https://app.lab.test"
+        )
+        targets.verify_target(
+            session,
+            tenant_id=tenant.id,
+            target_id=target.id,
+            observed_token=target.verification_token,
+        )
+        scope = scopes.create_scope(
+            session,
+            tenant_id=tenant.id,
+            target_id=target.id,
+            hosts=["app.lab.test"],
+            url_prefixes=["https://app.lab.test"],
+            ports=[443],
+            environment="lab",
+            exclusions=[],
+            allowed_test_categories=["web"],
+            max_requests_per_second=2,
+            max_concurrency=1,
+            max_duration_seconds=300,
+            approver_id="lead",
+            expires_at=_future(),
+        )
+        attach_authorization(
+            session,
+            tenant_id=tenant.id,
+            target_id=target.id,
+            evidence_ref="lab://authorization",
+            expires_at=_future(30),
+        )
+        profile = inventory.create_auth_profile(
+            session,
+            tenant_id=tenant.id,
+            target_id=target.id,
+            name="svc",
+            secret_ref="env://SQ_WORKER_SECRET",  # noqa: S106 - a reference, not a literal secret
+        )
+        plan = approvals.create_plan(
+            session,
+            tenant_id=tenant.id,
+            target_id=target.id,
+            scope_id=scope.id,
+            profile="authenticated",
+            environment="lab",
+            adapter_ids=["mock-lab"],
+            auth_profile_id=profile.id,
+        )
+        approval = approvals.approve_plan(
+            session,
+            tenant_id=tenant.id,
+            plan_id=plan.id,
+            approver_id="lead",
+            expires_at=_future(),
+        )
+        scan, _ = start_scan(
+            session,
+            tenant_id=tenant.id,
+            plan_id=plan.id,
+            approval_id=approval.id,
+            idempotency_key="phase-secret-fail-1",
+            actor="analyst",
+        )
+        session.commit()
+
+        result = run_scan(session, tenant_id=tenant.id, scan_id=scan.id, guard=_guard())
+        session.commit()
+
+        assert result.status == "failed"
+        assert "SecretResolutionError" in (result.error or "")
+        assert list(session.scalars(select(Finding).where(Finding.scan_id == scan.id))) == []

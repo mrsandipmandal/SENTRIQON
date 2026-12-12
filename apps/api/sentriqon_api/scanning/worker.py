@@ -28,6 +28,7 @@ from sentriqon_api.db.models import (
     Target,
     ToolRun,
 )
+from sentriqon_api.db.session import set_tenant
 from sentriqon_api.errors import NotFound
 from sentriqon_api.scanning.contracts import ArtifactRef, JobSpec
 from sentriqon_api.scanning.egress import EgressGuard
@@ -284,6 +285,10 @@ def _run_scan_locked(
     guard: EgressGuard | None = None,
 ) -> Scan:
     scan, plan, scope, target = _load(session, tenant_id=tenant_id, scan_id=scan_id)
+    # Bind the scan's tenant for PostgreSQL RLS (ADR-0021) before any
+    # further read; the initial load above goes through the service-layer
+    # tenant filter, which stays authoritative.
+    set_tenant(session, scan.tenant_id)
     if scan.status in _TERMINAL or scan.status == "running":
         return scan
 
@@ -306,7 +311,26 @@ def _run_scan_locked(
 
     scan.status = "running"
     scan.started_at = utcnow()
-    job = _job(session, scan, plan, scope)
+    session.flush()
+    try:
+        job = _job(session, scan, plan, scope)
+    except Exception as exc:  # noqa: BLE001 - a failed job build must end the scan, not strand it queued
+        # Secret resolution also lands here: a bad reference fails the run,
+        # it never continues unauthenticated.
+        scan.status = "failed"
+        scan.finished_at = utcnow()
+        scan.error = f"job setup failed: {type(exc).__name__}: {exc}"[:2000]
+        audit.record(
+            session,
+            tenant_id=tenant_id,
+            actor=actor,
+            action="scan.refused",
+            object_type="scan",
+            object_id=scan.id,
+            detail={"reason": "job_setup_failed", "error": type(exc).__name__},
+        )
+        session.flush()
+        return scan
     egress = guard or EgressGuard.from_scope(scope)
 
     if adapter_ids is not None:

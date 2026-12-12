@@ -17,6 +17,7 @@ button{padding:.5rem 1rem;margin-top:.5rem}section{margin-top:2rem}
 <p id="msg"></p>
 <section><h2>Health</h2><pre id="health">—</pre></section>
 <section><h2>Quota</h2><pre id="quota">—</pre></section>
+<section><h2>Billing</h2><pre id="billing">—</pre></section>
 <section><h2>Findings</h2>
 <label>Severity <select id="sev"><option value="">all</option><option>critical</option><option>high</option><option>medium</option><option>low</option><option>info</option></select></label>
 <table><thead><tr><th>Severity</th><th>Title</th><th>Location</th><th>Status</th></tr></thead>
@@ -27,6 +28,7 @@ async function jget(p){const r=await fetch($('base').value.replace(/\/$/,'')+p,{
 $('load').onclick=async()=>{$('msg').textContent='Loading…';$('msg').className='';
  try{$('health').textContent=JSON.stringify(await jget('/healthz'),null,2);
  $('quota').textContent=JSON.stringify(await jget('/api/v1/tenant/quota'),null,2);
+ $('billing').textContent=JSON.stringify(await jget('/api/v1/tenant/billing/invoices'),null,2);
  const sev=$('sev').value;const f=await jget('/api/v1/findings'+(sev?'?severity='+encodeURIComponent(sev):''));
  $('rows').innerHTML=f.length?f.map(x=>'<tr><td>'+x.severity+'</td><td>'+x.title.replace(/</g,'&lt;')+'</td><td>'+x.affected_location.replace(/</g,'&lt;')+'</td><td>'+x.status+'</td></tr>').join(''):'<tr><td colspan="4">No findings</td></tr>';
  $('msg').textContent='Loaded '+f.length+' finding(s).';$('msg').className='ok';

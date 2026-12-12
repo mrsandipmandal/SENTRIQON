@@ -31,10 +31,14 @@ Linux only. When ``bwrap`` is absent the runner refuses by default; a
 development fallback (``allow_unsandboxed=True``) runs the same fixed argv
 directly on the host and records ``sandboxed=False``. Production callers
 must leave the fallback off. Only the file-based adapters
-(trivy/checkov/semgrep) run scans here; the network tools need scoped
-network access and stay out of this slice. Version probes for every
+(trivy/checkov/semgrep) run scans here with no network; the network
+tools run with ``allow_network=True`` (ADR-0020): the sandbox shares
+the host network namespace (``--share-net``) and the tool reaches the
+target only through the scoped host proxy in ``scanning/proxy.py``,
+which re-checks every destination through the egress guard before
+connecting. Version probes for every
 binary tool (``toolchain.installed_version``) use ``run_sandboxed``
-with no input file and no work directory. See ADR-0014.
+with no input file and no work directory. See ADR-0014 and ADR-0020.
 """
 
 from __future__ import annotations
@@ -82,11 +86,124 @@ def sandbox_available() -> bool:
     return shutil.which("bwrap") is not None
 
 
+def bind_path_extra_binds(path: Path, *extra: tuple[Path, str]) -> list[tuple[Path, str, bool]]:
+    """Return ``extra`` binds plus ``path`` bound at its own in-sandbox path.
+
+    Small helper for adapters that must bind a tree twice (for
+    example ZAP's install tree at both ``/opt/tools/<folder>`` via
+    ``tool_dir`` and ``/zap`` via an extra bind).
+    """
+    result: list[tuple[Path, str, bool]] = [(path.resolve(), str(path.resolve()), False)]
+    result.extend((h, sp, False) for h, sp in extra)
+    return result
+
+
+def tool_dir_bind(tool_path: Path) -> Path:
+    """Host folder holding a multi-file tool install (Phase 3 step 4).
+
+    Script and runtime tools (testssl.sh, ZAP, the schemathesis venv,
+    semgrep-core) cannot run from one bound file: they need their
+    support tree beside the entry point. The bind root is the entry's
+    parent folder, raised to the first ancestor that holds a ``lib``
+    folder when one exists (a venv root: its ``lib`` holds
+    site-packages, which the parent ``bin`` folder alone misses).
+    ``build_sandbox_argv`` binds the root read-only at the *same host
+    path* inside the sandbox, because venv entry points carry
+    absolute shebangs that only resolve at that path. argv tokens
+    keep their host paths, so shebangs match. The tree content is
+    identical; only the mount point differs from the single-file
+    form. Single-file tools bind the file itself, as before.
+    """
+    parent = tool_path.resolve().parent
+    for ancestor in parent.parents:
+        if (ancestor / "lib").is_dir():
+            return ancestor
+    return parent
+
+
+_RESOLVE_BIND = Path("/run/systemd/resolve")
+
+
+def _resolve_bind() -> list[str]:
+    """Bind the host stub-resolver folder so DNS works with --share-net.
+
+    ``/etc/resolv.conf`` on this host points at the systemd-resolved
+    stub (127.0.0.53) and the stub socket lives under
+    ``/run/systemd/resolve``; without the bind the in-sandbox glibc
+    resolver has no working nameserver even though the network
+    namespace is shared (probed 2026-12-12, ADR-0020). Returns no
+    binds when the folder does not exist.
+    """
+    if _RESOLVE_BIND.is_dir():
+        return ["--ro-bind", str(_RESOLVE_BIND), str(_RESOLVE_BIND)]
+    return []
+
+
 def _under(path: Path, root: Path) -> Path | None:
     try:
         return path.relative_to(root)
     except ValueError:
         return None
+
+
+def _shebang_interpreter(tool_path: Path) -> Path | None:
+    """First token of a script's shebang line, or None for a binary.
+
+    Handles ``#!`` scripts only. A ``/usr/bin/env`` shebang resolves
+    through PATH inside the sandbox (``/usr/bin`` and ``/bin`` are
+    bound), so it needs no bind and returns None here.
+    """
+    try:
+        with tool_path.open("rb") as handle:
+            first = handle.readline(256)
+    except OSError:
+        return None
+    if not first.startswith(b"#!"):
+        return None
+    tokens = first[2:].decode("utf-8", errors="replace").strip().split()
+    if not tokens:
+        return None
+    head = tokens[0]
+    if head.endswith("/env"):
+        return None
+    return Path(head)
+
+
+def _interpreter_hop_folders(interpreter: Path) -> list[Path]:
+    """Folders to bind so the interpreter's symlink chain resolves.
+
+    Walks the unresolved interpreter path component by component on
+    the host. Each symlink component contributes its parent folder
+    (binding the parent brings the symlink itself), and the final
+    resolved target contributes its own folder. System folders
+    (``/usr``, ``/lib``) are skipped by the caller.
+    """
+    folders: list[Path] = []
+
+    def note(path: Path) -> None:
+        if path not in folders:
+            folders.append(path)
+
+    def walk(path: Path) -> None:
+        current = Path(path.anchor)
+        for part in path.parts[1:]:
+            current = current / part
+            if current.is_symlink():
+                note(current.parent)
+
+    # Follow the chain one hop at a time so mid-chain alias links
+    # (the uv version-alias folder) contribute their parent folder.
+    # Each hop's unresolved path is walked as well.
+    current_path = interpreter
+    for _ in range(40):
+        walk(current_path)
+        if not current_path.is_symlink():
+            break
+        target = current_path.readlink()
+        current_path = target if target.is_absolute() else current_path.parent / target
+    walk(current_path)
+    note(current_path.resolve().parent)
+    return folders
 
 
 def build_sandbox_argv(
@@ -99,6 +216,11 @@ def build_sandbox_argv(
     overlay_dir: Path | None = None,
     overlay_upper: Path | None = None,
     overlay_workdir: Path | None = None,
+    allow_network: bool = False,
+    tool_dir: bool = False,
+    extra_env: dict[str, str] | None = None,
+    extra_binds: list[tuple[Path, str, bool]] | None = None,
+    chdir: str | None = None,
 ) -> list[str]:
     """Wrap a fixed adapter argv in ``bwrap``.
 
@@ -134,11 +256,35 @@ def build_sandbox_argv(
     ``overlay_upper`` is given, ``ro_dir`` must be ``None``. The
     unsandboxed fallback sets neither and passes the host path
     through unchanged.
+
+    Multi-file tools (``tool_dir=True``, Phase 3 step 4, ADR-0020):
+    the parent folder of ``tool_path`` binds read-only at the *same
+    host path* inside the sandbox and argv tokens keep their host
+    paths. Venv entry points carry absolute shebangs
+    (``#!/home/.../venv/bin/python``) that only resolve when the tree
+    sits at its host path, while relative lookups (testssl.sh's
+    ``etc/`` and ``bin/``openssl beside argv[0], ZAP's ``zap.sh``
+    tree, the schemathesis venv interpreter) resolve beside the
+    entry point either way. ``tool_dir`` and the overlay bind are
+    mutually exclusive (one ``/ro`` namespace each); ``ro_dir`` may
+    still be used beside it.
+
+    Network tools (``allow_network=True``, ADR-0020): the sandbox
+    keeps the host network namespace (``--unshare-all --share-net``)
+    instead of a fresh empty one, and binds the host resolver
+    folder so DNS works. The tool reaches the target only through
+    the scoped host proxy (``scanning/proxy.py``); this flag only
+    opens the namespace, it does not widen the scope. ``extra_env``
+    sets in-sandbox environment variables (proxy addresses) after
+    the sandbox clears the host environment.
     """
     bwrap = shutil.which("bwrap")
     if bwrap is None:
         raise AdapterUnavailable("bubblewrap (bwrap) is not installed in this worker image")
     tool_path = tool_path.resolve()
+    tool_parent = tool_dir_bind(tool_path) if tool_dir else tool_path.parent
+    if tool_dir and overlay_dir is not None:
+        raise AdapterUnavailable("multi-file tool bind and overlay bind are mutually exclusive")
     work_dir = work_dir.resolve() if work_dir is not None else None
     input_path = input_path.resolve() if input_path is not None else None
     ro_dir = ro_dir.resolve() if ro_dir is not None else None
@@ -166,9 +312,21 @@ def build_sandbox_argv(
     for index, token in enumerate(argv):
         resolved = Path(token).resolve()
         if index == 0 and resolved == tool_path:
-            rewritten.append(f"/opt/tools/{resolved.name}")
+            if tool_dir:
+                rewritten.append(str(resolved))
+            else:
+                rewritten.append(f"/opt/tools/{resolved.name}")
         elif resolved == tool_path:
-            raise AdapterUnavailable("tool path may appear only as argv[0] in a sandboxed run")
+            # A python-interpreter prefix (the ZAP venv shape) puts the
+            # script at argv[1]. With tool_dir the tree binds at its
+            # host path, so the token passes through unchanged.
+            if not (tool_dir and index == 1 and Path(argv[0]).name.startswith("python")):
+                raise AdapterUnavailable("tool path may appear only as argv[0] in a sandboxed run")
+            rewritten.append(token)
+        elif tool_dir and _under(resolved, tool_path.parent) is not None and index == 0:
+            # argv[0] is the tool's own interpreter (a venv python);
+            # it resolves through the same host-path bind.
+            rewritten.append(token)
         elif input_path is not None and resolved == input_path:
             rewritten.append(f"/input/{resolved.name}")
         elif input_path is not None and _under(resolved, input_path.parent) is not None:
@@ -185,13 +343,55 @@ def build_sandbox_argv(
             rewritten.append(base if rel == Path(".") else f"{base}/{rel.as_posix()}")
         else:
             rewritten.append(token)
-    binds: list[str] = [
-        "--dir",
-        "/opt/tools",
-        "--ro-bind",
-        str(tool_path),
-        f"/opt/tools/{tool_path.name}",
-    ]
+    if tool_dir:
+        # bwrap does not create the destination's parent chain, so an
+        # empty dir for each ancestor is needed before the bind. The
+        # ancestors are empty mount points, not host binds; nothing
+        # from the host filesystem appears there except the leaf tree.
+        ancestors = [str(p) for p in reversed(tool_parent.parents)]
+        binds = []
+        for ancestor in ancestors:
+            if ancestor != "/":
+                binds.extend(["--dir", ancestor])
+        binds.extend(
+            [
+                "--ro-bind",
+                str(tool_parent),
+                str(tool_parent),
+            ]
+        )
+        # Venv entry points shebang to a venv python that is often a
+        # symlink into a Python installation outside the tool folder
+        # (a uv-managed interpreter is the lab case). The kernel
+        # resolves the shebang inside the sandbox, so every hop of
+        # that chain must be bound at its own host path: the symlink
+        # components themselves (a version-alias folder symlink sits
+        # mid-chain on uv installs) and the final interpreter folder.
+        # A target under /usr or /lib already resolves. Only the hop
+        # folders bind; the chain stays tight.
+        interpreter = _shebang_interpreter(tool_path)
+        if interpreter is not None:
+            hop_folders: list[Path] = []
+            for hop in _interpreter_hop_folders(interpreter):
+                if hop not in hop_folders:
+                    hop_folders.append(hop)
+            for folder in hop_folders:
+                if _under(folder, tool_parent) is not None:
+                    continue
+                if len(folder.parts) > 1 and folder.parts[1] in {"usr", "lib", "lib64"}:
+                    continue
+                for ancestor in [str(p) for p in reversed(folder.parents)]:
+                    if ancestor != "/" and ancestor not in ancestors:
+                        binds.extend(["--dir", ancestor])
+                binds.extend(["--ro-bind", str(folder), str(folder)])
+    else:
+        binds = [
+            "--dir",
+            "/opt/tools",
+            "--ro-bind",
+            str(tool_path),
+            f"/opt/tools/{tool_path.name}",
+        ]
     if input_path is not None:
         binds.extend(["--dir", "/input", "--ro-bind", str(input_path), f"/input/{input_path.name}"])
     if work_dir is not None:
@@ -212,8 +412,24 @@ def build_sandbox_argv(
             )
         else:
             binds.extend(["--ro-bind", str(ro_base), f"/ro/{ro_base.name}"])
-    return [
+    for bind_entry in extra_binds or []:
+        host_path, sandbox_path = bind_entry[0], bind_entry[1]
+        writable = len(bind_entry) > 2 and bool(bind_entry[2])
+        resolved_host = host_path.resolve()
+        # A nested bind (e.g. /zap/wrk inside the read-only /zap tree)
+        # needs its parent mount point to exist; bwrap does not create
+        # the parent chain, so create the chain as empty dirs first.
+        parent = Path(sandbox_path).parent
+        if str(parent) != "/":
+            binds.extend(["--dir", str(parent)])
+        if writable:
+            binds.extend(["--bind", str(resolved_host), sandbox_path])
+        else:
+            binds.extend(["--ro-bind", str(resolved_host), sandbox_path])
+    resolve_bind = _resolve_bind() if allow_network else []
+    argv_out: list[str] = [
         bwrap,
+        *resolve_bind,
         "--ro-bind",
         "/usr",
         "/usr",
@@ -241,6 +457,7 @@ def build_sandbox_argv(
         "/bin",
         *binds,
         "--unshare-all",
+        *(["--share-net"] if allow_network else []),
         "--die-with-parent",
         "--clearenv",
         "--setenv",
@@ -249,9 +466,12 @@ def build_sandbox_argv(
         "--setenv",
         "HOME",
         "/tmp",  # noqa: S108 - in-sandbox path only
+        *sum((["--setenv", k, v] for k, v in (extra_env or {}).items()), []),
+        *(["--chdir", chdir] if chdir else []),
         "--",
         *rewritten,
     ]
+    return argv_out
 
 
 def _memory_capped(argv: list[str]) -> list[str]:
@@ -422,6 +642,11 @@ def run_sandboxed(
     overlay_workdir: Path | None = None,
     timeout: int,
     allow_unsandboxed: bool = False,
+    allow_network: bool = False,
+    tool_dir: bool = False,
+    extra_env: dict[str, str] | None = None,
+    extra_binds: list[tuple[Path, str, bool]] | None = None,
+    chdir: str | None = None,
 ) -> SandboxResult:
     """Run one fixed argv, sandboxed when ``bwrap`` exists.
 
@@ -446,6 +671,11 @@ def run_sandboxed(
                     overlay_dir=overlay_dir,
                     overlay_upper=overlay_upper,
                     overlay_workdir=overlay_workdir,
+                    allow_network=allow_network,
+                    tool_dir=tool_dir,
+                    extra_env=extra_env,
+                    extra_binds=extra_binds,
+                    chdir=chdir,
                 )
             ),
             work_dir=work_dir,
@@ -463,5 +693,6 @@ def run_sandboxed(
         timeout=effective_timeout,
         capture_output=True,
         text=True,
+        env={**os.environ, **(extra_env or {})} if extra_env else None,
     )
     return SandboxResult(result.returncode, result.stdout or "", result.stderr or "", False)

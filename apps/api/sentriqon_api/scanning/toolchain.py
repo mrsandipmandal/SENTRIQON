@@ -40,6 +40,7 @@ from sentriqon_api.scanning.contracts import AdapterHealth, AdapterUnavailable
 from sentriqon_api.scanning.sandbox import run_sandboxed
 
 _VERSION_RE = re.compile(r"\d+(?:\.\d+){0,3}(?:[-+._A-Za-z0-9]*)?")
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 _TIMEOUT_SECONDS = 10
 
 
@@ -50,6 +51,16 @@ class ToolchainTool:
     binary_names: tuple[str, ...]
     pinned_version: str
     version_args: tuple[str, ...]
+    #: True when the tool needs its whole install folder bound in the
+    #: sandbox (Phase 3 step 4, ADR-0020): testssl.sh needs etc/ + bin/,
+    #: ZAP needs its jar tree, schemathesis needs its venv, semgrep
+    #: needs semgrep-core beside the entry point.
+    needs_tool_dir: bool = False
+    #: In-sandbox argv[0] uses this name when set (semgrep-core has no
+    #: --version; the catalog probe uses -version instead, resolved
+    #: through the entry-point name). Host-side the binary file is
+    #: still ``binary_names[0]``.
+    probe_name: str | None = None
 
 
 #: Catalog of binary-dependent adapters. "latest" is never allowed; a new
@@ -60,6 +71,7 @@ TOOLCHAIN: dict[str, ToolchainTool] = {
         binary_names=("testssl.sh", "testssl"),
         pinned_version="3.2.3",
         version_args=("--version",),
+        needs_tool_dir=True,
     ),
     "nmap": ToolchainTool(
         binary_names=("nmap",),
@@ -69,8 +81,10 @@ TOOLCHAIN: dict[str, ToolchainTool] = {
     "schemathesis": ToolchainTool(
         binary_names=("schemathesis", "st"),
         pinned_version="3.39.0",
-        # schemathesis has no --version flag; `schemathesis run --help` prints it.
-        version_args=("run", "--help"),
+        # `schemathesis --version` prints "schemathesis, version X.Y.Z"
+        # (verified on 3.39.0; `run --help`'s first token is not a version).
+        version_args=("--version",),
+        needs_tool_dir=True,
     ),
     "trivy": ToolchainTool(
         binary_names=("trivy",),
@@ -85,12 +99,21 @@ TOOLCHAIN: dict[str, ToolchainTool] = {
     "semgrep": ToolchainTool(
         binary_names=("semgrep",),
         pinned_version="1.80.0",
-        version_args=("--version",),
+        # semgrep-core has no --version; it prints its version on any
+        # unknown flag via -version. Probe the core binary directly.
+        version_args=("-version",),
+        needs_tool_dir=True,
+        probe_name="semgrep-core",
     ),
     "zap": ToolchainTool(
         binary_names=("zap-baseline.py", "zap.sh"),
         pinned_version="2.15.0",
-        version_args=("--version",),
+        # zap.sh -version prints the ZAP version (ADR-0020). The python
+        # baseline script cannot prove a version (it imports zapv2),
+        # so the catalog probes zap.sh and requires the tree bind.
+        version_args=("-version",),
+        needs_tool_dir=True,
+        probe_name="zap.sh",
     ),
     "nuclei": ToolchainTool(
         binary_names=("nuclei",),
@@ -101,11 +124,61 @@ TOOLCHAIN: dict[str, ToolchainTool] = {
 
 
 def _first_version_token(text: str) -> str | None:
-    match = _VERSION_RE.search(text)
+    # Tool banners carry ANSI colour escapes (nuclei, testssl); strip
+    # them first so a sequence like ESC[34m is not read as a version.
+    clean = _ANSI_RE.sub("", text)
+    match = _VERSION_RE.search(clean)
     return match.group(0)[:64] if match else None
 
 
-def installed_version(binary: str, version_args: tuple[str, ...]) -> str | None:
+def _tool_install_candidates(plugin_id: str) -> list[Path]:
+    """Host paths of scan-entry candidates from SENTRIQON_TOOLS_DIR.
+
+    ADR-0016 layout: ``<tools_dir>/<tool>/<version>/<binary>``.
+    Returns the entry point (``binary_names``), never ``probe_name``:
+    probe_name files (semgrep-core, zap.sh) prove a version but are
+    not the scan entry. ``toolchain_status`` finds the probe beside
+    the returned entry.
+    """
+    tools_dir = load_settings().tools_dir
+    if not tools_dir:
+        return []
+    tool = TOOLCHAIN.get(plugin_id)
+    if tool is None:
+        return []
+    root = Path(tools_dir).expanduser() / plugin_id / tool.pinned_version
+    # Scan entry is binary_names[0]; alternates on disk are tried after.
+    found: list[Path] = []
+    for name in tool.binary_names:
+        candidate = root / name
+        if candidate.is_file():
+            found.append(candidate)
+    return found
+
+
+def resolve_tool_binary(plugin_id: str) -> str | None:
+    """Resolve a tool binary: SENTRIQON_TOOLS_DIR first, then PATH.
+
+    Returns the host path, or None when neither has it. Version
+    proof still runs through :func:`installed_version` on this path.
+    """
+    candidates = _tool_install_candidates(plugin_id)
+    if candidates:
+        return str(candidates[0])
+    tool = TOOLCHAIN.get(plugin_id)
+    if tool is None:
+        return None
+    return next((p for n in tool.binary_names if (p := shutil.which(n))), None)
+
+
+def tool_needs_dir(plugin_id: str) -> bool:
+    tool = TOOLCHAIN.get(plugin_id)
+    return bool(tool and tool.needs_tool_dir)
+
+
+def installed_version(
+    binary: str, version_args: tuple[str, ...], *, needs_tool_dir: bool = False
+) -> str | None:
     """Run the fixed version command on the resolved binary path, sandboxed.
 
     Returns the first version-looking token, or None when the command
@@ -123,12 +196,14 @@ def installed_version(binary: str, version_args: tuple[str, ...]) -> str | None:
     """
     if not Path(binary).is_file():
         return None
+    tool_dir = needs_tool_dir or _looks_multi_file(binary)
     try:
         result = run_sandboxed(
             [binary, *version_args],
             tool_path=Path(binary),
             timeout=_TIMEOUT_SECONDS,
             allow_unsandboxed=not load_settings().sandbox_binary_tools,
+            tool_dir=tool_dir,
         )
     except (AdapterUnavailable, OSError, subprocess.SubprocessError):
         return None
@@ -136,19 +211,41 @@ def installed_version(binary: str, version_args: tuple[str, ...]) -> str | None:
     return _first_version_token(output)
 
 
+def _looks_multi_file(binary: str) -> bool:
+    """True when the binary lives in an install folder with siblings.
+
+    A version probe for a script tool (testssl.sh, zap.sh) only proves
+    its version when its support tree is bound (Phase 3 step 4).
+    Single-file binaries in system folders have many siblings too,
+    so this heuristic is only applied to paths under a tools dir or
+    a ``bin`` folder of a versioned install. The catalog flag
+    ``needs_tool_dir`` is the authoritative switch; this helper only
+    decides the probe bind for a resolved path.
+    """
+    parts = Path(binary).parts
+    return "sentriqon-tools" in parts or any(p.endswith("venv") for p in parts)
+
+
 def toolchain_status(plugin_id: str) -> tuple[str | None, str | None]:
     """Return ``(binary_path, installed_version)`` for a cataloged plugin.
 
-    One PATH lookup and at most one sandboxed version run. Unknown plugin
-    ids and missing binaries return ``(None, None)`` with no run.
+    One tools-dir/PATH lookup and at most one sandboxed version run.
+    Unknown plugin ids and missing binaries return ``(None, None)``
+    with no run. For catalog tools with a ``probe_name`` the version
+    probe runs on that file (semgrep-core, zap.sh); the returned
+    binary is the scan entry point.
     """
     tool = TOOLCHAIN.get(plugin_id)
     if tool is None:
         return None, None
-    binary = next((p for n in tool.binary_names if (p := shutil.which(n))), None)
+    binary = resolve_tool_binary(plugin_id)
     if binary is None:
         return None, None
-    return binary, installed_version(binary, tool.version_args)
+    if tool.probe_name:
+        probe = str(Path(binary).parent / tool.probe_name)
+        if Path(probe).is_file():
+            return binary, installed_version(probe, tool.version_args, needs_tool_dir=True)
+    return binary, installed_version(binary, tool.version_args, needs_tool_dir=tool.needs_tool_dir)
 
 
 def binary_health(plugin_id: str, missing_detail: str) -> AdapterHealth:

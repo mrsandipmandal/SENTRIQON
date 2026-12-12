@@ -340,6 +340,71 @@ class CredentialIssuedOut(BaseModel):
     note: str
 
 
+# --- billing ledger (Phase 4 step 3; ADR-0022) ----------------------------- #
+
+
+class BillingPricingIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    unit_price_minor: int = Field(ge=0, le=100_000_000)
+    currency: str | None = Field(default=None, min_length=3, max_length=3)
+    unit: Literal["scan"] | None = None
+
+
+class BillingPricingOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    billing_unit_price_minor: int
+    billing_currency: str
+    billing_unit: str
+
+
+class InvoiceGenerateIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    period: AwareDatetime | None = None
+
+
+class InvoiceOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    tenant_id: str
+    period_key: str
+    status: str
+    unit: str
+    currency: str
+    unit_price_minor: int
+    quantity: int
+    amount_minor: int
+    paid_minor: int
+    balance_minor: int
+    paid_at: str | None
+    period_start: str
+    period_end: str
+    created_at: str
+
+
+class PaymentCreateIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    amount_minor: int = Field(gt=0)
+    method: str = Field(default="manual", min_length=1, max_length=40)
+    provider_ref: str | None = Field(default=None, max_length=200)
+
+
+class PaymentOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    invoice_id: str | None
+    amount_minor: int
+    currency: str
+    method: str
+    provider_ref: str | None
+    recorded_at: str
+
+
 # --- artifacts (Phase 4) --------------------------------------------------- #
 
 

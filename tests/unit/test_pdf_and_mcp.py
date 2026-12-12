@@ -127,3 +127,10 @@ def test_mcp_server_lists_tools_and_rejects_unknown() -> None:
     init = mcp_server.handle({"method": "initialize", "id": 3}, "ten_x", "tester")
     assert init is not None
     assert init["result"]["serverInfo"]["name"] == "sentriqon"
+
+
+def test_mcp_report_generate_accepts_pdf_format() -> None:
+    from sentriqon_api.mcp.contracts import ReportGenerateInput
+
+    parsed = ReportGenerateInput.model_validate({"scan_id": "scn_1", "format": "pdf"})
+    assert parsed.format == "pdf"

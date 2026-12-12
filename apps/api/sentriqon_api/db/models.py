@@ -50,6 +50,12 @@ class Tenant(Base):
     #: Phase 10 evidence retention (§25.5 decision; see ADR-0018).
     #: Days to keep artifacts and evidence. None means no automatic purge.
     evidence_retention_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: Billing unit price (Phase 4 step 3). Minor units (cents) per unit
+    #: of ``billing_unit``; 0 means no charge is generated. Set by a tenant
+    #: admin; no provider is charged by this system. See ADR-0022.
+    billing_unit_price_minor: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    billing_currency: Mapped[str] = mapped_column(String(8), nullable=False, default="USD")
+    billing_unit: Mapped[str] = mapped_column(String(40), nullable=False, default="scan")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -393,6 +399,56 @@ class TargetAsset(Base):
     detail: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
     source: Mapped[str] = mapped_column(String(200), nullable=False, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Invoice(Base):
+    """One billing period for a tenant (Phase 4 step 3 mechanics).
+
+    Billing records only. No money moves here: a payment provider charge
+    is outside this system until the owner picks one (§25). Amounts are
+    integer minor units (cents) plus a currency code, taken from the
+    tenant's configured unit price at generation time.
+    """
+
+    __tablename__ = "invoices"
+    __table_args__ = (UniqueConstraint("tenant_id", "period_key", name="uq_invoice_period"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("inv"))
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"), nullable=False, index=True)
+    period_key: Mapped[str] = mapped_column(String(16), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="draft")
+    unit: Mapped[str] = mapped_column(String(40), nullable=False, default="scan")
+    currency: Mapped[str] = mapped_column(String(8), nullable=False, default="USD")
+    unit_price_minor: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    amount_minor: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    period_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Payment(Base):
+    """One recorded payment against an invoice (Phase 4 step 3 mechanics).
+
+    A record of money received, entered by an operator or a future
+    provider webhook. This system never charges a card itself.
+    """
+
+    __tablename__ = "payments"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("pay"))
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"), nullable=False, index=True)
+    invoice_id: Mapped[str | None] = mapped_column(
+        ForeignKey("invoices.id"), nullable=True, index=True
+    )
+    amount_minor: Mapped[int] = mapped_column(Integer, nullable=False)
+    currency: Mapped[str] = mapped_column(String(8), nullable=False, default="USD")
+    method: Mapped[str] = mapped_column(String(40), nullable=False, default="manual")
+    provider_ref: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    recorded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, index=True
+    )
 
 
 class AuthProfile(Base):

@@ -61,3 +61,13 @@ class SentriqonClient:
 
     def generate_report(self, scan_id: str, fmt: str = "json") -> Any:
         return self._request("POST", "/api/v1/reports", {"scan_id": scan_id, "format": fmt})
+
+    def list_plugins(self) -> Any:
+        return self._request("GET", "/api/v1/plugins")
+
+    def list_invoices(self) -> Any:
+        return self._request("GET", "/api/v1/tenant/billing/invoices")
+
+    def generate_invoice(self, period: str | None = None) -> Any:
+        body: dict[str, Any] = {"period": period} if period else {}
+        return self._request("POST", "/api/v1/tenant/billing/invoices", body)

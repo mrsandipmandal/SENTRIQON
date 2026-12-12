@@ -2,8 +2,13 @@
 
 Builds a fixed argv list and parses Semgrep JSON. The adapter is unavailable
 unless a ``semgrep`` binary is installed in the worker image. It scans only an
-uploaded artifact path resolved by the worker with the built-in auto rules.
-It never runs a supplied rule path or an arbitrary command from a client.
+uploaded artifact path resolved by the worker with the committed local
+ruleset (``scanning/rules/semgrep/``). It never runs a supplied rule path,
+the registry ``auto`` config, or an arbitrary command from a client.
+
+Upstream ``--config auto`` cannot run with metrics off and needs registry
+access, so the offline local ruleset is the supported path (lab-verified).
+Metrics stay off and the rules file binds read-only.
 
 ``execute`` mirrors the Checkov/Trivy directory-scan shape: the stored
 artifact file binds read-only as ``/input/<name>`` and the host unpacks it
@@ -36,6 +41,12 @@ from sentriqon_api.scanning.toolchain import (
     toolchain_status,
 )
 
+#: Committed offline ruleset, bound read-only in the sandbox (never a
+#: client-supplied path).
+RULES_PATH = (
+    Path(__file__).resolve().parent.parent / "rules" / "semgrep" / "sentriqon-baseline.yaml"
+)
+
 
 class SemgrepAdapter(ScannerAdapter):
     plugin_id = "semgrep"
@@ -45,8 +56,8 @@ class SemgrepAdapter(ScannerAdapter):
     capabilities = ("sast_pattern_scan",)
     limitations = (
         "Runs only when semgrep is installed in the worker image.",
-        "Uses the built-in auto ruleset on a stored artifact path only.",
-        "No supplied rule, script, or build command runs.",
+        "Uses the committed offline ruleset on a stored artifact path only.",
+        "No registry config, supplied rule, script, or build command runs.",
     )
 
     def health(self) -> AdapterHealth:
@@ -77,7 +88,9 @@ class SemgrepAdapter(ScannerAdapter):
             binary,
             "scan",
             "--config",
-            "auto",
+            str(RULES_PATH),
+            "--metrics=off",
+            "--disable-version-check",
             "--json",
             "--output",
             report_path,
@@ -115,8 +128,10 @@ class SemgrepAdapter(ScannerAdapter):
                 tool_path=Path(scan_argv[0]),
                 work_dir=tmp_path,
                 input_path=Path(job.artifacts[0].path),
+                ro_dir=RULES_PATH.parent,
                 timeout=job.max_duration_seconds,
                 allow_unsandboxed=not load_settings().sandbox_binary_tools,
+                tool_dir=True,
             )
             if result.returncode != 0:
                 raise RuntimeError(f"tool exited {result.returncode}: {result.stderr[:500]}")

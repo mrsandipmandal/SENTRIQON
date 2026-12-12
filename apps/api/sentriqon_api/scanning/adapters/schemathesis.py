@@ -1,11 +1,19 @@
-"""Schemathesis adapter: schema-based property and negative testing (§5.2)."""
+"""Schemathesis adapter: schema-based property and negative testing (§5.2).
+
+Runs inside the ADR-0020 scoped sandbox; every request goes through
+the host egress proxy (``--request-proxy``). The venv entry point is
+bound as a folder (phase 3 step 4) so its interpreter resolves.
+"""
 
 from __future__ import annotations
 
 import json
 import re
+import tempfile
+from pathlib import Path
 from typing import Any
 
+from sentriqon_api.config import load_settings
 from sentriqon_api.scanning.contracts import (
     AdapterHealth,
     JobSpec,
@@ -13,7 +21,8 @@ from sentriqon_api.scanning.contracts import (
     ScannerAdapter,
 )
 from sentriqon_api.scanning.egress import EgressGuard
-from sentriqon_api.scanning.sandbox import refuse_network_tool
+from sentriqon_api.scanning.proxy import ScopedProxy
+from sentriqon_api.scanning.sandbox import run_sandboxed
 from sentriqon_api.scanning.toolchain import (
     binary_health,
     require_binary,
@@ -52,7 +61,7 @@ class SchemathesisAdapter(ScannerAdapter):
             "workers": job.max_concurrency,
         }
 
-    def build_argv(self, job: JobSpec, report_path: str) -> list[str]:
+    def build_argv(self, job: JobSpec, report_path: str, proxy_url: str | None = None) -> list[str]:
         found_binary, found_version = toolchain_status(self.plugin_id)
         binary = require_binary(
             self.plugin_id,
@@ -61,29 +70,49 @@ class SchemathesisAdapter(ScannerAdapter):
             installed=found_version,
         )
         spec = self.prepare_job(job)
-        return [
+        argv = [
             binary,
             "run",
             str(spec["schema_url"]),
             "--checks",
-            *[str(check) for check in spec["checks"]],
+            ",".join(str(check) for check in spec["checks"]),
             "--workers",
             str(spec["workers"]),
             "--max-response-time",
             str(max(1, job.max_duration_seconds)),
-            "--report",
-            "junit",
-            "--report-dir",
-            report_path,
             "--hypothesis-derandomize",
         ]
+        if proxy_url:
+            argv.extend(["--request-proxy", proxy_url])
+        argv.extend(["--junit-xml", report_path])
+        return argv
 
     def execute(self, job: JobSpec, guard: EgressGuard) -> list[RawFinding]:
-        # Guard first, so an out-of-scope target is refused by the guard
-        # before the sandbox block. No run code follows: this tool needs
-        # scoped network sandboxing, a separate decision (ADR-0014).
+        # Guard first (ADR-0020), then run through the scoped proxy.
+        # The schema URL itself is fetched by schemathesis through the
+        # same --request-proxy, so it is checked here too.
         guard.check_url(self.prepare_job(job)["schema_url"])
-        refuse_network_tool(self.plugin_id)
+        with tempfile.TemporaryDirectory(prefix="schemathesis-") as tmp:
+            tmp_path = Path(tmp)
+            report_path = str(tmp_path / "schemathesis.xml")
+            with ScopedProxy(guard) as proxy:
+                argv = self.build_argv(job, report_path, proxy.url)
+                result = run_sandboxed(
+                    argv,
+                    tool_path=Path(argv[0]),
+                    work_dir=tmp_path,
+                    timeout=job.max_duration_seconds,
+                    allow_unsandboxed=not load_settings().sandbox_binary_tools,
+                    allow_network=True,
+                    tool_dir=True,
+                )
+            if result.returncode not in {0, 1}:
+                raise RuntimeError(f"tool exited {result.returncode}: {result.stderr[:500]}")
+            report = Path(report_path)
+            if not report.is_file():
+                raise RuntimeError(f"tool wrote no report: {result.stderr[:500]}")
+            text = report.read_text(encoding="utf-8", errors="replace")
+        return parse_schemathesis_junit(text, base_url=self.prepare_job(job)["schema_url"])
 
 
 def parse_schemathesis_junit(text: str, *, base_url: str = "") -> list[RawFinding]:

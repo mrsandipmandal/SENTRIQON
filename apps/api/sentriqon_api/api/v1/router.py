@@ -15,13 +15,14 @@ from sentriqon_api.auth import (
     SECURITY_LEAD,
     TENANT_ADMIN,
     Principal,
-    get_session,
+    authenticated_session,
     require_roles,
 )
+from sentriqon_api.db.base import as_utc
 from sentriqon_api.db.models import AuditEvent, Finding, FindingEvidence, Report
 from sentriqon_api.errors import NotFound
 from sentriqon_api.scanning import reports as reports_service
-from sentriqon_api.services import approvals, audit, inventory, scopes, targets
+from sentriqon_api.services import approvals, audit, billing, inventory, scopes, targets
 from sentriqon_api.services import artifacts as artifacts_service
 from sentriqon_api.services import findings as findings_service
 from sentriqon_api.services import quotas as quotas_service
@@ -38,6 +39,7 @@ _write_access = require_roles(*_WRITE_ROLES)
 _admin_access = require_roles(*_ADMIN_ROLES)
 _approve_access = require_roles(SECURITY_LEAD)
 _audit_access = require_roles(AUDITOR, TENANT_ADMIN, PLATFORM_OWNER)
+_billing_read_access = require_roles(AUDITOR, TENANT_ADMIN, PLATFORM_OWNER, SECURITY_LEAD)
 _read_access = require_roles(SECURITY_ANALYST, SECURITY_LEAD, TENANT_ADMIN, AUDITOR, CLIENT_VIEWER)
 
 
@@ -45,7 +47,7 @@ _read_access = require_roles(SECURITY_ANALYST, SECURITY_LEAD, TENANT_ADMIN, AUDI
 def register_target(
     body: schemas.TargetCreate,
     principal: Principal = Depends(_write_access),
-    session: Session = Depends(get_session),
+    session: Session = Depends(authenticated_session),
 ) -> schemas.TargetOut:
     target = targets.register_target(
         session, tenant_id=principal.tenant_id, kind=body.kind, value=body.value
@@ -65,7 +67,7 @@ def register_target(
 @router.get("/targets", response_model=list[schemas.TargetOut])
 def list_targets(
     principal: Principal = Depends(_write_access),
-    session: Session = Depends(get_session),
+    session: Session = Depends(authenticated_session),
 ) -> list[schemas.TargetOut]:
     return [
         schemas.TargetOut.model_validate(t)
@@ -78,7 +80,7 @@ def verify_target(
     target_id: str,
     body: schemas.VerifyRequest,
     principal: Principal = Depends(_write_access),
-    session: Session = Depends(get_session),
+    session: Session = Depends(authenticated_session),
 ) -> schemas.TargetOut:
     target = targets.verify_target(
         session,
@@ -102,7 +104,7 @@ def verify_target(
 def create_scope(
     body: schemas.ScopeCreate,
     principal: Principal = Depends(_admin_access),
-    session: Session = Depends(get_session),
+    session: Session = Depends(authenticated_session),
 ) -> schemas.ScopeOut:
     scope = scopes.create_scope(
         session,
@@ -142,7 +144,7 @@ def create_scope(
 def attach_authorization(
     body: schemas.AuthorizationCreate,
     principal: Principal = Depends(_admin_access),
-    session: Session = Depends(get_session),
+    session: Session = Depends(authenticated_session),
 ) -> schemas.AuthorizationOut:
     record = scopes.attach_authorization(
         session,
@@ -167,7 +169,7 @@ def attach_authorization(
 def create_plan(
     body: schemas.PlanCreate,
     principal: Principal = Depends(_write_access),
-    session: Session = Depends(get_session),
+    session: Session = Depends(authenticated_session),
 ) -> schemas.PlanOut:
     plan = approvals.create_plan(
         session,
@@ -197,7 +199,7 @@ def approve_plan(
     plan_id: str,
     body: schemas.ApproveRequest,
     principal: Principal = Depends(_approve_access),
-    session: Session = Depends(get_session),
+    session: Session = Depends(authenticated_session),
 ) -> schemas.ApprovalOut:
     approval = approvals.approve_plan(
         session,
@@ -223,7 +225,7 @@ def start_scan(
     body: schemas.ScanStartIn,
     response: Response,
     principal: Principal = Depends(_write_access),
-    session: Session = Depends(get_session),
+    session: Session = Depends(authenticated_session),
 ) -> schemas.ScanOut:
     from sentriqon_api.services import scans as scans_service
 
@@ -244,7 +246,7 @@ def start_scan(
 def get_scan(
     scan_id: str,
     principal: Principal = Depends(_write_access),
-    session: Session = Depends(get_session),
+    session: Session = Depends(authenticated_session),
 ) -> schemas.ScanOut:
     from sentriqon_api.services import scans as scans_service
 
@@ -256,7 +258,7 @@ def get_scan(
 def cancel_scan(
     scan_id: str,
     principal: Principal = Depends(_write_access),
-    session: Session = Depends(get_session),
+    session: Session = Depends(authenticated_session),
 ) -> schemas.ScanOut:
     from sentriqon_api.services import scans as scans_service
 
@@ -270,7 +272,7 @@ def cancel_scan(
 @router.get("/audit-events", response_model=list[schemas.AuditOut])
 def list_audit_events(
     principal: Principal = Depends(_audit_access),
-    session: Session = Depends(get_session),
+    session: Session = Depends(authenticated_session),
 ) -> list[schemas.AuditOut]:
     events = session.scalars(
         select(AuditEvent)
@@ -286,7 +288,7 @@ def list_findings(
     scan_id: str | None = Query(default=None),
     severity: str | None = Query(default=None),
     principal: Principal = Depends(_read_access),
-    session: Session = Depends(get_session),
+    session: Session = Depends(authenticated_session),
 ) -> list[schemas.FindingOut]:
     stmt = select(Finding).where(Finding.tenant_id == principal.tenant_id)
     if scan_id:
@@ -301,7 +303,7 @@ def list_findings(
 def get_finding(
     finding_id: str,
     principal: Principal = Depends(_read_access),
-    session: Session = Depends(get_session),
+    session: Session = Depends(authenticated_session),
 ) -> schemas.FindingDetailOut:
     finding = session.scalar(
         select(Finding).where(Finding.id == finding_id, Finding.tenant_id == principal.tenant_id)
@@ -339,7 +341,7 @@ def transition_finding(
     finding_id: str,
     body: schemas.FindingTransitionIn,
     principal: Principal = Depends(_write_access),
-    session: Session = Depends(get_session),
+    session: Session = Depends(authenticated_session),
 ) -> schemas.FindingOut:
     finding = findings_service.transition_finding(
         session,
@@ -357,7 +359,7 @@ def assign_finding(
     finding_id: str,
     body: schemas.FindingAssignIn,
     principal: Principal = Depends(_write_access),
-    session: Session = Depends(get_session),
+    session: Session = Depends(authenticated_session),
 ) -> schemas.FindingOut:
     finding = findings_service.assign_finding(
         session,
@@ -380,7 +382,7 @@ def create_remediation(
     finding_id: str,
     body: schemas.RemediationCreate,
     principal: Principal = Depends(_write_access),
-    session: Session = Depends(get_session),
+    session: Session = Depends(authenticated_session),
 ) -> schemas.RemediationOut:
     remediation = findings_service.create_remediation(
         session,
@@ -398,7 +400,7 @@ def request_retest(
     finding_id: str,
     body: schemas.RetestCreate,
     principal: Principal = Depends(_write_access),
-    session: Session = Depends(get_session),
+    session: Session = Depends(authenticated_session),
 ) -> schemas.RetestOut:
     retest = findings_service.request_retest(
         session,
@@ -416,7 +418,7 @@ def decide_retest(
     finding_id: str,
     body: schemas.RetestDecideIn,
     principal: Principal = Depends(_write_access),
-    session: Session = Depends(get_session),
+    session: Session = Depends(authenticated_session),
 ) -> schemas.RetestOut:
     retest = findings_service.decide_retest(
         session,
@@ -434,7 +436,7 @@ def decide_retest(
 def create_report(
     body: schemas.ReportCreate,
     principal: Principal = Depends(_write_access),
-    session: Session = Depends(get_session),
+    session: Session = Depends(authenticated_session),
 ) -> schemas.ReportOut:
     report = reports_service.generate_report(
         session,
@@ -459,7 +461,7 @@ def create_report(
 def get_report(
     report_id: str,
     principal: Principal = Depends(_read_access),
-    session: Session = Depends(get_session),
+    session: Session = Depends(authenticated_session),
 ) -> Response:
     report = session.scalar(
         select(Report).where(Report.id == report_id, Report.tenant_id == principal.tenant_id)
@@ -487,7 +489,7 @@ def get_report(
 @router.get("/tenant/quota", response_model=schemas.QuotaOut)
 def get_tenant_quota(
     principal: Principal = Depends(_read_access),
-    session: Session = Depends(get_session),
+    session: Session = Depends(authenticated_session),
 ) -> schemas.QuotaOut:
     return schemas.QuotaOut.model_validate(
         quotas_service.quota_status(session, tenant_id=principal.tenant_id)
@@ -498,7 +500,7 @@ def get_tenant_quota(
 def set_tenant_quota(
     body: schemas.QuotaSetIn,
     principal: Principal = Depends(_admin_access),
-    session: Session = Depends(get_session),
+    session: Session = Depends(authenticated_session),
 ) -> schemas.QuotaOut:
     quotas_service.set_monthly_scan_cap(
         session,
@@ -515,7 +517,7 @@ def set_tenant_quota(
 @router.get("/tenant/rate-limit", response_model=schemas.RateLimitOut)
 def get_tenant_rate_limit(
     principal: Principal = Depends(_read_access),
-    session: Session = Depends(get_session),
+    session: Session = Depends(authenticated_session),
 ) -> schemas.RateLimitOut:
     return schemas.RateLimitOut.model_validate(
         rate_limit_service.rate_limit_status(session, tenant_id=principal.tenant_id)
@@ -526,7 +528,7 @@ def get_tenant_rate_limit(
 def set_tenant_rate_limit(
     body: schemas.RateLimitSetIn,
     principal: Principal = Depends(_admin_access),
-    session: Session = Depends(get_session),
+    session: Session = Depends(authenticated_session),
 ) -> schemas.RateLimitOut:
     rate_limit_service.set_per_minute_cap(
         session,
@@ -544,7 +546,7 @@ def set_tenant_rate_limit(
 def rotate_credential(
     credential_id: str,
     principal: Principal = Depends(_admin_access),
-    session: Session = Depends(get_session),
+    session: Session = Depends(authenticated_session),
 ) -> schemas.CredentialIssuedOut:
     record, plaintext = quotas_service.rotate_credential(
         session,
@@ -565,7 +567,7 @@ def rotate_credential(
 def revoke_credential(
     credential_id: str,
     principal: Principal = Depends(_admin_access),
-    session: Session = Depends(get_session),
+    session: Session = Depends(authenticated_session),
 ) -> dict[str, str]:
     quotas_service.revoke_credential(
         session,
@@ -577,7 +579,106 @@ def revoke_credential(
     return {"credential_id": credential_id, "status": "revoked"}
 
 
-@router.get("/adapters", response_model=list[str])
+# --- Phase 10 exit: billing ledger (ADR-0022) ------------------------------- #
+#
+# Records charges, invoices, and payments. No provider charge happens
+# here; a payment provider is an owner decision (§25). Reads use the
+# audit role set; writes are tenant-admin only.
+
+
+@router.put("/tenant/billing/pricing", response_model=schemas.BillingPricingOut)
+def set_billing_pricing(
+    body: schemas.BillingPricingIn,
+    principal: Principal = Depends(_admin_access),
+    session: Session = Depends(authenticated_session),
+) -> schemas.BillingPricingOut:
+    tenant = billing.configure_pricing(
+        session,
+        tenant_id=principal.tenant_id,
+        actor=principal.actor,
+        unit_price_minor=body.unit_price_minor,
+        currency=body.currency,
+        unit=body.unit,
+    )
+    session.commit()
+    return schemas.BillingPricingOut(
+        billing_unit_price_minor=tenant.billing_unit_price_minor,
+        billing_currency=tenant.billing_currency,
+        billing_unit=tenant.billing_unit,
+    )
+
+
+@router.post("/tenant/billing/invoices", response_model=schemas.InvoiceOut)
+def generate_invoice(
+    body: schemas.InvoiceGenerateIn,
+    principal: Principal = Depends(_admin_access),
+    session: Session = Depends(authenticated_session),
+) -> schemas.InvoiceOut:
+    invoice, _created = billing.generate_invoice(
+        session,
+        tenant_id=principal.tenant_id,
+        actor=principal.actor,
+        period=body.period,
+    )
+    session.commit()
+    return schemas.InvoiceOut.model_validate(billing.invoice_view(session, invoice))
+
+
+@router.get("/tenant/billing/invoices", response_model=list[schemas.InvoiceOut])
+def list_invoices(
+    principal: Principal = Depends(_billing_read_access),
+    session: Session = Depends(authenticated_session),
+) -> list[schemas.InvoiceOut]:
+    return [
+        schemas.InvoiceOut.model_validate(billing.invoice_view(session, item))
+        for item in billing.list_invoices(session, tenant_id=principal.tenant_id)
+    ]
+
+
+@router.post("/tenant/billing/invoices/{invoice_id}/issue", response_model=schemas.InvoiceOut)
+def issue_invoice(
+    invoice_id: str,
+    principal: Principal = Depends(_admin_access),
+    session: Session = Depends(authenticated_session),
+) -> schemas.InvoiceOut:
+    invoice = billing.issue_invoice(
+        session,
+        tenant_id=principal.tenant_id,
+        actor=principal.actor,
+        invoice_id=invoice_id,
+    )
+    session.commit()
+    return schemas.InvoiceOut.model_validate(billing.invoice_view(session, invoice))
+
+
+@router.post("/tenant/billing/invoices/{invoice_id}/payments", response_model=schemas.PaymentOut)
+def record_payment(
+    invoice_id: str,
+    body: schemas.PaymentCreateIn,
+    principal: Principal = Depends(_admin_access),
+    session: Session = Depends(authenticated_session),
+) -> schemas.PaymentOut:
+    payment = billing.record_payment(
+        session,
+        tenant_id=principal.tenant_id,
+        actor=principal.actor,
+        invoice_id=invoice_id,
+        amount_minor=body.amount_minor,
+        method=body.method,
+        provider_ref=body.provider_ref,
+    )
+    session.commit()
+    return schemas.PaymentOut(
+        id=payment.id,
+        invoice_id=payment.invoice_id,
+        amount_minor=payment.amount_minor,
+        currency=payment.currency,
+        method=payment.method,
+        provider_ref=payment.provider_ref,
+        recorded_at=as_utc(payment.recorded_at).isoformat(),
+    )
+
+
 def list_adapters(
     _: Principal = Depends(_read_access),
 ) -> list[str]:
@@ -601,7 +702,7 @@ async def upload_artifact(
     kind: str | None = Query(default=None),
     target_id: str | None = Query(default=None),
     principal: Principal = Depends(_write_access),
-    session: Session = Depends(get_session),
+    session: Session = Depends(authenticated_session),
 ) -> schemas.ArtifactOut:
     if target_id:
         targets.get_target(session, tenant_id=principal.tenant_id, target_id=target_id)
@@ -629,7 +730,7 @@ async def upload_artifact(
 @router.get("/artifacts", response_model=list[schemas.ArtifactOut])
 def list_artifacts(
     principal: Principal = Depends(_read_access),
-    session: Session = Depends(get_session),
+    session: Session = Depends(authenticated_session),
 ) -> list[schemas.ArtifactOut]:
     return [
         schemas.ArtifactOut.model_validate(item)
@@ -641,7 +742,7 @@ def list_artifacts(
 def get_artifact(
     artifact_id: str,
     principal: Principal = Depends(_read_access),
-    session: Session = Depends(get_session),
+    session: Session = Depends(authenticated_session),
 ) -> schemas.ArtifactOut:
     artifact = artifacts_service.get_artifact(
         session, tenant_id=principal.tenant_id, artifact_id=artifact_id
@@ -656,7 +757,7 @@ def get_artifact(
 def ingest_inventory(
     body: schemas.InventoryIngest,
     principal: Principal = Depends(_write_access),
-    session: Session = Depends(get_session),
+    session: Session = Depends(authenticated_session),
 ) -> schemas.InventoryIngestOut:
     assets = inventory.ingest_document(
         session,
@@ -687,7 +788,7 @@ def ingest_inventory(
 def store_ws_contract(
     body: schemas.WsContractCreate,
     principal: Principal = Depends(_write_access),
-    session: Session = Depends(get_session),
+    session: Session = Depends(authenticated_session),
 ) -> schemas.WsContractOut:
     asset = inventory.store_ws_contract(
         session,
@@ -714,7 +815,7 @@ def list_target_assets(
     target_id: str,
     kind: str | None = Query(default=None),
     principal: Principal = Depends(_read_access),
-    session: Session = Depends(get_session),
+    session: Session = Depends(authenticated_session),
 ) -> list[schemas.AssetOut]:
     assets = inventory.list_assets(
         session, tenant_id=principal.tenant_id, target_id=target_id, kind=kind
@@ -726,7 +827,7 @@ def list_target_assets(
 def create_auth_profile(
     body: schemas.AuthProfileCreate,
     principal: Principal = Depends(_admin_access),
-    session: Session = Depends(get_session),
+    session: Session = Depends(authenticated_session),
 ) -> schemas.AuthProfileOut:
     profile = inventory.create_auth_profile(
         session,
@@ -778,7 +879,7 @@ def list_plugins(
 def threat_lookup(
     body: schemas.ThreatLookupIn,
     principal: Principal = Depends(_read_access),
-    session: Session = Depends(get_session),
+    session: Session = Depends(authenticated_session),
 ) -> schemas.ThreatLookupOut:
     from sentriqon_api.services import threats as threats_service
 
@@ -802,7 +903,7 @@ def threat_lookup(
 def finding_draft(
     body: schemas.FindingDraftIn,
     principal: Principal = Depends(_read_access),
-    session: Session = Depends(get_session),
+    session: Session = Depends(authenticated_session),
 ) -> schemas.FindingDraftOut:
     from sentriqon_api.services import threats as threats_service
 

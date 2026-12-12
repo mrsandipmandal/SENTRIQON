@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import hashlib
 import io
-import os
 import re
 import tarfile
 from dataclasses import dataclass
@@ -19,6 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from sentriqon_api.config import load_settings
+from sentriqon_api.db.base import utcnow
 from sentriqon_api.db.models import Artifact
 from sentriqon_api.errors import NotFound, PolicyViolation
 from sentriqon_api.scanning.artifacts.container import (
@@ -27,6 +27,7 @@ from sentriqon_api.scanning.artifacts.container import (
     looks_like_zip,
 )
 from sentriqon_api.scanning.cloud import parse_sbom
+from sentriqon_api.services.storage import get_storage
 
 _SAFE_SEGMENT = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _KIND_SUFFIX = {
@@ -157,30 +158,10 @@ def _looks_like_image_tar(data: bytes) -> bool:
     return "manifest.json" in names and any(n.endswith(".json") and "config" in n for n in names)
 
 
-def _artifacts_root() -> Path:
-    return Path(load_settings().artifacts_dir).resolve()
-
-
-def _tenant_dir(root: Path, tenant_id: str) -> Path:
+def _storage_key(tenant_id: str, name: str) -> str:
     if not _SAFE_SEGMENT.match(tenant_id):
         raise PolicyViolation("invalid_tenant", "tenant id is not path-safe", status_code=400)
-    directory = root / tenant_id
-    directory.mkdir(parents=True, exist_ok=True)
-    return directory
-
-
-def _write_atomically(path: Path, data: bytes) -> None:
-    temporary = path.with_name(path.name + ".part")
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        with os.fdopen(descriptor, "wb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-    finally:
-        if temporary.exists():
-            temporary.unlink(missing_ok=True)
+    return f"{tenant_id}/{name}"
 
 
 def ingest_artifact(
@@ -228,11 +209,10 @@ def ingest_artifact(
     if existing is not None:
         return StoredArtifact(existing, created=False)
 
-    root = _artifacts_root()
-    directory = _tenant_dir(root, tenant_id)
-    path = directory / f"{digest}{_KIND_SUFFIX[kind]}"
-    if not path.exists():
-        _write_atomically(path, data)
+    storage = get_storage()
+    key = _storage_key(tenant_id, f"{digest}{_KIND_SUFFIX[kind]}")
+    if not storage.exists(key):
+        storage.put(key, data)
 
     artifact = Artifact(
         tenant_id=tenant_id,
@@ -242,8 +222,9 @@ def ingest_artifact(
         media_type=_MEDIA_TYPES[kind],
         sha256=digest,
         size_bytes=len(data),
-        storage_path=str(path.relative_to(root)),
+        storage_path=key,
         status="stored",
+        created_at=utcnow(),
     )
     # Retention expiry from the tenant setting (§25.5; ADR-0018). None
     # keeps the artifact indefinitely, which is the lab default.
@@ -280,11 +261,13 @@ def list_artifacts(session: Session, *, tenant_id: str) -> list[Artifact]:
 
 
 def read_artifact(artifact: Artifact) -> bytes:
-    """Load stored bytes. Rejects a path that escapes the artifact root."""
-    root = _artifacts_root()
-    path = (root / artifact.storage_path).resolve()
-    if root not in path.parents:
-        raise PolicyViolation("invalid_storage_path", "artifact path escapes its root")
-    if not path.is_file():
-        raise NotFound("artifact bytes are no longer present")
-    return path.read_bytes()
+    """Load stored bytes through the storage interface (ADR-0021).
+
+    Escape and existence checks live in ``services/storage.py``.
+    """
+    try:
+        return get_storage().get(artifact.storage_path)
+    except PolicyViolation:
+        raise
+    except NotFound:
+        raise NotFound("artifact bytes are no longer present") from None

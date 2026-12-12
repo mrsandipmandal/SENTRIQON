@@ -25,7 +25,7 @@ from sentriqon_api.scanning.network import (
     NetworkValidationError,
     expand_network,
 )
-from sentriqon_api.scanning.sandbox import refuse_network_tool
+from sentriqon_api.scanning.sandbox import NetworkToolBlocked
 from sentriqon_api.scanning.toolchain import (
     binary_health,
     require_binary,
@@ -126,11 +126,15 @@ class NmapAdapter(ScannerAdapter):
     def execute(self, job: JobSpec, guard: EgressGuard) -> list[RawFinding]:
         # Scope check first: _targets re-checks every target with the guard,
         # so an out-of-scope target is refused before the sandbox block.
-        # _targets alone (no build_argv) means no version probe runs here.
-        # No run code follows: this tool needs scoped network sandboxing,
-        # a separate decision (ADR-0014).
+        # Nmap then stays refused with a specific reason (ADR-0020): it
+        # needs raw sockets, which cannot pass the HTTP CONNECT scoped
+        # proxy. Running it on a shared network namespace would give it
+        # direct sockets to every destination, so there is no run path.
         self._targets(job, guard)
-        refuse_network_tool(self.plugin_id)
+        raise NetworkToolBlocked(
+            "nmap needs raw sockets; raw sockets cannot pass the scoped "
+            "HTTP CONNECT proxy (ADR-0020), so nmap has no sandboxed run path"
+        )
 
     def cancel(self) -> None:
         return None

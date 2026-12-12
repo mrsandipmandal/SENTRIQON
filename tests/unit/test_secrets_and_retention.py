@@ -15,7 +15,33 @@ from sentriqon_api.security.secrets import (
     SecretResolutionError,
     resolve_secret,
 )
-from sentriqon_api.services import inventory, retention
+from sentriqon_api.services import artifacts, inventory, retention
+
+
+def test_ingest_sets_retention_expiry_from_tenant_setting(
+    session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SENTRIQON_ARTIFACT_DIR", str(tmp_path))
+    tenant = Tenant(name="RI", slug="ret-ingest", evidence_retention_days=14)
+    session.add(tenant)
+    session.flush()
+    stored = artifacts.ingest_artifact(
+        session, tenant_id=tenant.id, filename="demo.apk", data=_apk_bytes()
+    )
+    assert stored.artifact.retention_expires_at is not None
+    assert stored.artifact.created_at is not None
+    delta = stored.artifact.retention_expires_at - stored.artifact.created_at
+    assert delta.days == 14
+
+
+def _apk_bytes() -> bytes:
+    import io
+    import zipfile
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("AndroidManifest.xml", "<manifest/>")
+    return buffer.getvalue()
 
 
 def test_env_secret_resolves(monkeypatch: pytest.MonkeyPatch) -> None:

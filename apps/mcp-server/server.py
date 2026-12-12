@@ -119,6 +119,11 @@ TOOLS: list[dict[str, Any]] = [
         "description": "Read-only monthly and per-minute quota view for this tenant.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
+    {
+        "name": "sentriqon_billing_summary",
+        "description": "Read-only invoice list for this tenant. No charge, no payment.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
 ]
 
 
@@ -131,8 +136,30 @@ def _session_and_principal(tenant_id: str, actor: str):
     return factory(), tenant_id, actor
 
 
+class _TenantBoundSession:
+    """Wrap a session so its tenant is bound before the first query.
+
+    The MCP transport has no API key: tenant and actor come from the
+    server environment (set by the operator who launches it). Binding
+    the tenant here matters for PostgreSQL RLS (ADR-0021/0022): the
+    first service query must already run under
+    ``app.current_tenant``. The service-layer tenant filter stays in
+    force underneath; this adds the database-level binding.
+    """
+
+    def __init__(self, session, tenant_id: str) -> None:  # noqa: ANN001 - session type is SQLAlchemy's
+        from sentriqon_api.db.session import set_tenant
+
+        set_tenant(session, tenant_id)
+        self._session = session
+
+    def __getattr__(self, name: str):
+        return getattr(self._session, name)
+
+
 def _call_tool(name: str, arguments: dict[str, Any], tenant_id: str, actor: str) -> dict[str, Any]:
     session, tid, who = _session_and_principal(tenant_id, actor)
+    session = _TenantBoundSession(session, tid)  # type: ignore[assignment]
     try:
         if name == "sentriqon_scan_start":
             from sentriqon_api.services import scans as scans_service
@@ -224,6 +251,14 @@ def _call_tool(name: str, arguments: dict[str, Any], tenant_id: str, actor: str)
 
             status = quotas_service.quota_status(session, tenant_id=tid)
             return QuotaStatusOutput.model_validate(status).model_dump()
+        if name == "sentriqon_billing_summary":
+            from sentriqon_api.services import billing as billing_service
+
+            invoices = billing_service.list_invoices(session, tenant_id=tid)
+            return {
+                "invoices": [billing_service.invoice_view(session, item) for item in invoices],
+                "note": "Ledger only. No provider charge; payments are records.",
+            }
         raise ValueError(f"unknown tool: {name}")
     finally:
         session.close()

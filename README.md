@@ -7,11 +7,13 @@
 > and scanning pipeline are in place. Adapters that execute on this host are
 > `mock-lab`, `api-inventory`, the contract-driven `websocket` tester, the
 > offline static adapters (mobile, desktop, network inventory, supply-chain,
-> threat-intel on saved records, availability) and `tls` in refusing form.
+> threat-intel on saved records, availability); `tls`, ZAP, Nuclei
+> and Schemathesis run live in the lab through the scoped proxy
+> (ADR-0020); Nmap refuses by design (raw sockets).
 > Trivy and Checkov have run live in the lab sandbox (ADR-0015, ADR-0017).
 > Nothing here scans the Internet: every network check is bound by the
 > approved scope, and network tools (ZAP, Nuclei, TLS, Nmap, Schemathesis)
-> refuse until a scoped-network sandbox decision exists (ADR-0014).
+> refuse until a scoped-network sandbox decision exists (ADR-0014) — now superseded by ADR-0020 for lab use.
 > Do not use this to assess real systems yet.
 
 ## Read this first
@@ -42,17 +44,18 @@ The authoritative document is
 | Finding lifecycle, retest, SARIF/CSV reports (Phase 9) | ✅ |
 | Per-tenant scan quota, credential rotation (Phase 10) | ✅ |
 | Trivy / Checkov sandbox (bwrap, ADR-0014) | ✅ live lab runs done (ADR-0015, ADR-0017) |
-| ZAP / Nuclei / testssl.sh adapters | 🟡 implemented; refuse in this slice (scoped-network decision pending) |
+| ZAP / Nuclei / testssl.sh adapters | 🟡 live in lab via scoped proxy (ADR-0020); scope-bound |
 | API inventory (OpenAPI JSON, GraphQL SDL, protobuf) | ✅ |
 | Schemathesis adapter | 🟡 implemented, not run (no binary here) |
 | WebSocket contract tester (RFC 6455) | ✅ against lab fixture server |
 | Auth profiles (secret-manager references) | ✅ gate; no secret resolver yet |
-| MCP transport, dashboard | ⬜ contracts only; no server yet |
-| Worker sandbox | ✅ bubblewrap for file tools (ADR-0014); network tools refuse |
+| MCP transport, dashboard | ✅ stdio MCP server + read-only dashboard (ADR-0018, ADR-0022) |
+| Worker sandbox | ✅ bubblewrap for file tools (ADR-0014); network tools via host proxy + sandbox (ADR-0020) |
 
-Phase 10 exit work still open: SSO/OIDC, SAML, MFA, Local Agent,
-PostgreSQL row-level security, billing, pen-test and restore drills
-(ADR-0012). Production readiness is §26; it is not claimed.
+Phase 10 exit work: SSO/OIDC, SAML, MFA dropped by owner decision
+(no IdP, ADR-0020); billing provider, pen-test and PostgreSQL
+restore drill still open (ADR-0022). Production readiness is §26;
+it is not claimed.
 
 ## Safety model
 
@@ -106,8 +109,10 @@ uv run python scripts/run_worker.py --tenant-id ten_x --scan-id scn_y
 ```
 
 Storage defaults to SQLite at `./sentriqon.db`; set
-`SENTRIQON_DATABASE_URL=postgresql+psycopg://…` for PostgreSQL. There is no
-Alembic migration yet — tables are created with `create_all` (ADR-0003).
+`SENTRIQON_DATABASE_URL=postgresql+psycopg://…` for PostgreSQL.
+Schema is built by Alembic migrations only (`migrations/`;
+ADR-0021); `main.py`, the worker and bootstrap run
+`alembic upgrade head` at startup.
 
 ## API surface
 
@@ -147,4 +152,4 @@ fixtures only; none contact a third-party target.
 
 ## License
 
-Not yet decided (spec §25.1). Do not assume an open-source license is in force.
+AGPLv3 (owner decision, ADR-0020). See `LICENSE`.

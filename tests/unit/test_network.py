@@ -303,23 +303,81 @@ def test_k6_summary_parser_flags_failures() -> None:
     assert {f.category for f in findings} == {"availability_error_rate", "availability_latency"}
 
 
-def test_network_adapters_refuse_after_guard_without_running() -> None:
-    """Each network tool: guard first, then NetworkToolBlocked, no run."""
+def test_network_adapters_guard_first_then_run_path() -> None:
+    """Each network tool: guard first, then the scoped run path (ADR-0020).
+
+    The run path is exercised with the sandbox runner replaced, so no
+    real tool runs here; the assertions prove the guard still refuses
+    an out-of-scope target before any run, and that nmap stays refused
+    with its specific raw-socket reason.
+    """
+    import sentriqon_api.scanning.adapters.nuclei as nuclei_mod
+    import sentriqon_api.scanning.adapters.schemathesis as schema_mod
+    import sentriqon_api.scanning.adapters.tls as tls_mod
+    import sentriqon_api.scanning.adapters.zap as zap_mod
     from sentriqon_api.scanning.adapters.nmap_scan import NmapAdapter
     from sentriqon_api.scanning.adapters.nuclei import NucleiAdapter
     from sentriqon_api.scanning.adapters.schemathesis import SchemathesisAdapter
     from sentriqon_api.scanning.adapters.tls import TlsAdapter
     from sentriqon_api.scanning.adapters.zap import ZapAdapter
-    from sentriqon_api.scanning.sandbox import NetworkToolBlocked
+    from sentriqon_api.scanning.sandbox import NetworkToolBlocked, SandboxResult
+    from sentriqon_api.scanning.toolchain import TOOLCHAIN
+
+    class _Result(SandboxResult):
+        pass
+
+    def fake_run(argv, **kwargs):  # type: ignore[no-untyped-def]
+        from pathlib import Path as _P
+
+        tool = argv[0].rsplit("/", 1)[-1]
+        # Write the empty report each adapter expects.
+        for i, tok in enumerate(argv):
+            if tok in {"-o", "--jsonfile", "--junit-xml", "-J"} and i + 1 < len(argv):
+                try:
+                    if tool == "testssl.sh":
+                        text = '{"targetHost":"x","scanResult":[]}'
+                    elif tool.endswith("zap-baseline.py") or tok == "-J":
+                        text = "{}"
+                    else:
+                        text = ""
+                    hp = _P(argv[i + 1])
+                    if tok == "-J":
+                        hp = _P(kwargs["work_dir"]) / argv[i + 1]
+                    hp.parent.mkdir(parents=True, exist_ok=True)
+                    hp.write_text(text)
+                except OSError:
+                    pass  # fake run: the adapter reports the missing file itself
+        return _Result(0, "", "", False)
 
     job = _job()
     guard = _guard(hosts=("app.example.test",), ports=(443, 22))
-    adapters = (ZapAdapter(), NucleiAdapter(), TlsAdapter(), SchemathesisAdapter(), NmapAdapter())
-    for adapter in adapters:
-        with pytest.raises(NetworkToolBlocked):
-            adapter.execute(job, guard)
+    for mod, adapter in (
+        (nuclei_mod, NucleiAdapter()),
+        (tls_mod, TlsAdapter()),
+        (schema_mod, SchemathesisAdapter()),
+        (zap_mod, ZapAdapter()),
+    ):
+        orig_status = mod.toolchain_status
+        orig_run = mod.run_sandboxed
+        pinned = TOOLCHAIN[adapter.plugin_id].pinned_version
+        binary_name = {"tls": "testssl.sh", "zap": "zap-baseline.py"}.get(
+            adapter.plugin_id, adapter.plugin_id
+        )
+        bind = (f"/usr/bin/{binary_name}", pinned)
+        try:
+            mod.toolchain_status = lambda pid, _b=bind: _b  # type: ignore[misc]
+            mod.run_sandboxed = fake_run  # type: ignore[misc]
+            findings = adapter.execute(job, guard)
+            assert isinstance(findings, list)
+        finally:
+            mod.toolchain_status = orig_status  # type: ignore[misc]
+            mod.run_sandboxed = orig_run  # type: ignore[misc]
 
-    # Out-of-scope target: the guard refuses first, before the block.
+    # Nmap stays refused with the specific raw-socket reason (ADR-0020).
+    with pytest.raises(NetworkToolBlocked, match="raw sockets"):
+        NmapAdapter().execute(job, guard)
+
+    # Out-of-scope target: the guard refuses first, before any run.
     bad = _job(hosts=("other.example.test",), url_prefixes=("https://other.example.test/",))
     adapters = (ZapAdapter(), NucleiAdapter(), TlsAdapter(), SchemathesisAdapter(), NmapAdapter())
     for adapter in adapters:

@@ -4,9 +4,10 @@ The database URL comes from ``SENTRIQON_DATABASE_URL`` (same variable the
 API uses), falling back to the ini value for local SQLite. Models are
 loaded from ``sentriqon_api.db.models`` so autogenerate sees every table.
 
-Production still boots with ``create_all`` when no migration has run; the
-migration history below is the supported path for schema change. A new
-deployment runs ``alembic upgrade head`` first, then starts the API.
+Schema changes happen only through migrations (ADR-0021). A new
+deployment runs ``alembic upgrade head`` first, then starts the API;
+the API and scripts also run ``upgrade head`` at startup through
+``db.migrate``. There is no ``create_all`` path.
 """
 
 from __future__ import annotations

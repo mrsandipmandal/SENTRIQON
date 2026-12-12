@@ -15,6 +15,7 @@ finding, or report rows: the record of what was tested stays, the bytes go.
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
@@ -76,15 +77,14 @@ def purge_expired_artifacts(
 ) -> int:
     """Delete bytes for this tenant's expired artifacts. Returns the count.
 
-    Rows are marked ``purged``; the file is removed from disk if present.
-    A missing file is not an error (already deleted). The caller commits.
+    Rows are marked ``purged``; the bytes are removed from storage if
+    present. A missing key is not an error (already deleted). The
+    caller commits.
     """
-    from pathlib import Path  # noqa: PLC0415 - local: small helper use only
-
-    from sentriqon_api.config import load_settings  # noqa: PLC0415
+    from sentriqon_api.services.storage import get_storage  # noqa: PLC0415 - local: small helper use only
 
     moment = now or datetime.now(UTC)
-    root = Path(load_settings().artifacts_dir).resolve()
+    storage = get_storage()
     rows = list(
         session.scalars(
             select(Artifact).where(
@@ -96,15 +96,15 @@ def purge_expired_artifacts(
         )
     )
     for row in rows:
-        path = (root / row.storage_path).resolve()
         try:
-            if root in path.parents and path.is_file():
-                path.unlink()
-        except OSError:
-            # A failed unlink still marks the row purged; the bytes may
-            # remain on disk but are no longer reachable through the API.
-            # The audit note records the row id for operator follow-up.
-            pass
+            storage.delete(row.storage_path)
+        except Exception:  # noqa: BLE001 - a failed delete still marks the row purged below
+            # The bytes may remain in storage but are no longer reachable
+            # through the API. The audit note records the row count for
+            # operator follow-up.
+            logging.getLogger(__name__).debug(
+                "retention delete failed for artifact %s", row.id, exc_info=True
+            )
         row.status = "purged"
     session.flush()
     if rows:

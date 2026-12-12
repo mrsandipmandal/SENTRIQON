@@ -21,6 +21,9 @@ class Settings:
     artifacts_dir: str
     max_artifact_bytes: int
     sandbox_binary_tools: bool
+    #: Host folder with pinned tool installs (ADR-0016 layout). Empty
+    #: means "resolve tools from PATH only" (image/production shape).
+    tools_dir: str
 
 
 def load_settings() -> Settings:
@@ -31,4 +34,5 @@ def load_settings() -> Settings:
         max_artifact_bytes=int(os.getenv("SENTRIQON_MAX_ARTIFACT_BYTES", str(200 * 1024 * 1024))),
         sandbox_binary_tools=os.getenv("SENTRIQON_SANDBOX_BINARY_TOOLS", "1")
         not in {"0", "false", "False"},
+        tools_dir=os.getenv("SENTRIQON_TOOLS_DIR", ""),
     )

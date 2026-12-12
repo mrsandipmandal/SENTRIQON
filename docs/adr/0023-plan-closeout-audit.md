@@ -1,0 +1,94 @@
+# ADR-0023: Approved plan close-out audit (Phases 0-5)
+
+- **Status:** Recorded 2026-12-12. Code verified by the full check
+  suite on this date; open items below stay open.
+- **Date:** 2026-12-12
+- **Phase:** Close-out audit of the approved remaining-work plan
+- **Spec refs:** §22, §25, §26, ADR-0015, ADR-0020, ADR-0021,
+  ADR-0022
+
+## Context
+
+The approved remaining-work plan has Phases 0 to 5 plus the §26
+production gate. This ADR lists every phase and step with its
+evidence or its blocker. Nothing below claims an item that did not
+run.
+
+## Phase 0 - undecided work
+
+| Step | Status | Evidence |
+|---|---|---|
+| Review 4 changed files; accept Trivy points | Done | Commits `c4e02dc`, `f2c2994`; Trivy flags and cache overlay recorded in ADR-0015 |
+| Clean commit, no push | Done | `f2c2994` (Phase 0). Later commits `c9bd96d`, `9748dc1`. No push made |
+
+## Phase 1 - §25 owner decisions (8 items) - ADR-0020
+
+| # | Decision | Owner answer | Status |
+|---|---|---|---|
+| 1 | License | GPLv3 / AGPLv3; `LICENSE` is AGPLv3 | Done |
+| 2 | Deployment | As MCP (stdio shape) | Done |
+| 3 | AI provider | `na` (none wired) | Done |
+| 4 | Identity provider | `na` (none; API key stays) | Done; SSO dropped |
+| 5 | Retention days | Unchanged (keep forever by default) | Done; per-tenant value is owner-set |
+| 6 | Burp/Nessus | None sought | Done |
+| 7 | Local Agent scope | Whole process | Done; launcher in ADR-0022 |
+| 8 | MCP client | Stdio shape accepted; no IDE certified | Done |
+
+
+## Phase 2 - database and storage - ADR-0021
+
+| Step | Status | Evidence |
+|---|---|---|
+| Alembic migrations; no `create_all` in production code | Done | `acbcfb66823f` baseline; `main.py`, worker, bootstrap run `upgrade_head()`; fresh-DB tests pass |
+| PostgreSQL row-level security | Done (lab proof) | `b7c1d9e2a450`; disposable PG tests pass; deployment must use non-owner role |
+| Object storage + retention | Done (local backend) | `services/storage.py`; per-tenant retention from ADR-0020 |
+| Secret resolver; literal secret = 422 | Done | `env://`, `vault://`; 422 codes kept; tests pass |
+
+Open inside Phase 2: remote object store (S3/GCS) waits for a
+deployment decision. Per-engagement retention needs an engagement
+table first.
+
+## Phase 3 - remaining tools live - ADR-0020
+
+| Step | Status | Evidence |
+|---|---|---|
+| Semgrep decision | Done | Committed offline ruleset; `--config auto` dropped |
+| Install 6 pinned tools | Done | Versions and checks in ADR-0020 table |
+| Scoped network sandbox | Done | Host proxy + sandbox; guard stays the allowlist |
+| Script-tool version probes | Done | `toolchain.py` probes; lab runs in ADR-0020 |
+| One live lab run per tool | Done | semgrep 2, nuclei 1, tls findings, schemathesis 0, zap 3; nmap refused by design (raw sockets) |
+
+No step is open.
+## Phase 4 - Phase 10 exit - ADR-0022
+
+| Step | Status | Evidence or blocker |
+|---|---|---|
+| SSO (OIDC/SAML/MFA) | Dropped by decision | ADR-0020 decision 4: no IdP. Blocker if reversed: owner picks an IdP |
+| Local Agent | Done | `scripts/local_agent.py`; whole process |
+| Billing: invoice, payment | Done (ledger only) | `services/billing.py` + routes + tests. Blocker for real charges: owner picks a payment provider; no card is charged here |
+| Per-minute rate limit | Done | `services/rate_limit.py`; routes + tests |
+| Pen-test of Sentriqon | Blocked on owner | Needs independent human tester. Not run; not claimed |
+| Restore drill | Done on SQLite only | Dump -> empty DB -> tenant read back. PostgreSQL drill blocked on a PG backup target |
+
+## Phase 5 - services and interfaces - ADR-0022
+
+| Step | Status | Evidence |
+|---|---|---|
+| Dashboard (`apps/dashboard`) | Done | Read-only page with billing section |
+| MCP server (`apps/mcp-server`) | Done | Stdio server; tenant bound per call; billing summary tool |
+| Client SDK + common schemas + report templates | Done | `packages/client-sdk`, `packages/common-schemas/plugin.json`, `packages/report-templates/default.html` |
+| Plugin catalog and schema | Done | `GET /api/v1/plugins`; manifest signing in `plugin_signing.py` |
+| Assignment notifications, multi-step approval | Blocked on owner | Needs a notification provider and a product decision. Not built; not claimed |
+
+## §26 production gate
+
+Not claimed. §26 needs: approved threat model, independent review,
+legal review, encryption/retention proof, SBOM and dependency scans,
+and the PostgreSQL restore drill. Each waits on a person or a
+provider choice, not on code in this repo.
+
+## Verification for this ADR
+
+Full suite run 2026-12-12 (see commit message): pytest, ruff check,
+ruff format --check, mypy. A pass is evidence for the code above;
+it is not evidence for the blocked rows.

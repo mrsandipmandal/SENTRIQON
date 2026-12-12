@@ -17,7 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "apps" / "api"))
 
 from sentriqon_api.config import load_settings  # noqa: E402
-from sentriqon_api.db.base import Base  # noqa: E402
+from sentriqon_api.db.migrate import upgrade_head  # noqa: E402
 from sentriqon_api.db.session import make_engine, make_session_factory  # noqa: E402
 from sentriqon_api.services.identity import bootstrap_admin  # noqa: E402
 
@@ -37,8 +37,8 @@ def main() -> int:
     args = parser.parse_args()
 
     settings = load_settings()
+    upgrade_head(settings.database_url)
     engine = make_engine(settings.database_url)
-    Base.metadata.create_all(engine)
     factory = make_session_factory(engine)
     with factory() as session:
         tenant, api_key = bootstrap_admin(

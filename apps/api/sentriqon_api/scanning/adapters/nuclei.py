@@ -1,10 +1,19 @@
-"""ProjectDiscovery Nuclei adapter with bounded rate limits."""
+"""ProjectDiscovery Nuclei adapter with bounded rate limits.
+
+Runs inside the ADR-0020 scoped sandbox: the tool reaches the
+target only through the host egress proxy, which re-checks every
+destination through the guard. Templates are host-fetched and
+bound read-only; no template update runs inside a scan.
+"""
 
 from __future__ import annotations
 
 import json
+import tempfile
+from pathlib import Path
 from typing import Any
 
+from sentriqon_api.config import load_settings
 from sentriqon_api.scanning.contracts import (
     AdapterHealth,
     JobSpec,
@@ -12,12 +21,17 @@ from sentriqon_api.scanning.contracts import (
     ScannerAdapter,
 )
 from sentriqon_api.scanning.egress import EgressGuard
-from sentriqon_api.scanning.sandbox import refuse_network_tool
+from sentriqon_api.scanning.proxy import ScopedProxy
+from sentriqon_api.scanning.sandbox import run_sandboxed
 from sentriqon_api.scanning.toolchain import (
     binary_health,
     require_binary,
     toolchain_status,
 )
+
+#: Host folder of pre-fetched nuclei templates (ADR-0020). Bound
+#: read-only at /ro/nuclei-templates in the sandbox.
+NUCLEI_TEMPLATES_DIR = Path.home() / ".local" / "sentriqon-tools" / "nuclei-templates"
 
 
 class NucleiAdapter(ScannerAdapter):
@@ -45,7 +59,7 @@ class NucleiAdapter(ScannerAdapter):
             "timeout_seconds": job.max_duration_seconds,
         }
 
-    def build_argv(self, job: JobSpec, output_path: str) -> list[str]:
+    def build_argv(self, job: JobSpec, output_path: str, proxy_url: str | None = None) -> list[str]:
         found_binary, found_version = toolchain_status(self.plugin_id)
         binary = require_binary(
             self.plugin_id,
@@ -54,7 +68,7 @@ class NucleiAdapter(ScannerAdapter):
             installed=found_version,
         )
         spec = self.prepare_job(job)
-        return [
+        argv = [
             binary,
             "-u",
             str(spec["target_url"]),
@@ -67,13 +81,35 @@ class NucleiAdapter(ScannerAdapter):
             str(spec["concurrency"]),
             "-disable-update-check",
         ]
+        templates = NUCLEI_TEMPLATES_DIR
+        if templates.is_dir():
+            argv.extend(["-templates", str(templates)])
+        if proxy_url:
+            argv.extend(["-proxy", proxy_url])
+        return argv
 
     def execute(self, job: JobSpec, guard: EgressGuard) -> list[RawFinding]:
         # Guard first, so an out-of-scope target is refused by the guard
-        # before the sandbox block. No run code follows: this tool needs
-        # scoped network sandboxing, a separate decision (ADR-0014).
+        # before any run (ADR-0020).
         guard.check_url(self.prepare_job(job)["target_url"])
-        refuse_network_tool(self.plugin_id)
+        with tempfile.TemporaryDirectory(prefix="nuclei-") as tmp:
+            tmp_path = Path(tmp)
+            report_path = str(tmp_path / "nuclei.jsonl")
+            with ScopedProxy(guard) as proxy:
+                argv = self.build_argv(job, report_path, proxy.url)
+                result = run_sandboxed(
+                    argv,
+                    tool_path=Path(argv[0]),
+                    work_dir=tmp_path,
+                    ro_dir=NUCLEI_TEMPLATES_DIR if NUCLEI_TEMPLATES_DIR.is_dir() else None,
+                    timeout=job.max_duration_seconds,
+                    allow_unsandboxed=not load_settings().sandbox_binary_tools,
+                    allow_network=True,
+                )
+            if result.returncode != 0:
+                raise RuntimeError(f"tool exited {result.returncode}: {result.stderr[:500]}")
+            text = Path(report_path).read_text(encoding="utf-8", errors="replace")
+        return parse_nuclei_jsonl(text)
 
 
 def parse_nuclei_jsonl(text: str) -> list[RawFinding]:

@@ -138,7 +138,7 @@ class ReportGenerateInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     scan_id: str
-    format: Literal["json", "html", "sarif", "csv"] = "json"
+    format: Literal["json", "html", "sarif", "csv", "pdf"] = "json"
 
 
 class ReportGenerateOutput(BaseModel):
