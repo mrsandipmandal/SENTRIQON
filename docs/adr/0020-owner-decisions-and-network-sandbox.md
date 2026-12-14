@@ -165,6 +165,13 @@ Results, all through the real adapter `execute` path:
 | zap | 3 findings (CSP/header alerts) via AF + proxy chain |
 | nmap | refused with the specific raw-socket reason (ADR-0020) |
 
+The same four network tools were re-run on 2026-12-14 through
+`execute` with fresh fixtures: nuclei 1 finding, tls 22 findings,
+schemathesis 0 findings, zap 4 findings; nmap still refused. The
+first TLS attempt failed only because the fixture server had died.
+Exact commands, the `SENTRIQON_TOOLS_DIR` requirement and the
+per-tool results are in ADR-0024.
+
 The proxy also forwards absolute-form plain HTTP (nuclei sends it
 for `http://` targets; CONNECT alone got a 405) through the same
 guard check and resolver pinning as CONNECT tunnels. Out-of-scope
