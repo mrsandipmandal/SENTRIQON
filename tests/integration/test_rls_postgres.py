@@ -21,7 +21,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
 from sentriqon_api.db.migrate import upgrade_head
-from sentriqon_api.db.session import set_tenant
+from sentriqon_api.db.session import make_engine, make_session_factory, set_tenant
 
 URL = os.getenv("SENTRIQON_TEST_POSTGRES_URL", "")
 APP_ROLE = os.getenv("SENTRIQON_TEST_APP_ROLE", "sentriqon_app")
@@ -104,3 +104,34 @@ def test_rls_hides_other_tenants_rows_without_service_filter() -> None:
             )
             session.commit()
         owner.dispose()
+
+
+def test_pooled_connection_reusable_after_commit_with_tenant_reset() -> None:
+    """Regression: checkin RESET must not strand the pooled connection.
+
+    The pool checkin listener runs ``RESET app.current_tenant`` on a
+    psycopg connection (autocommit off). Without ending that implicit
+    transaction, the next checkout's pool ping (flipping autocommit)
+    fails with "connection in transaction status INTRANS", so the
+    second ``set_tenant`` on a reused pooled connection raised. The
+    fix rolls back after the RESET (db/session.py).
+    """
+    suffix = uuid.uuid4().hex[:8]
+    tenant_id = f"ten_pool{suffix}"
+    upgrade_head(URL)
+    engine = make_engine(_app_url(URL))
+    factory = make_session_factory(engine)
+    try:
+        with factory() as session:
+            set_tenant(session, tenant_id)
+            session.execute(text("SELECT 1"))
+            session.commit()
+        # Second checkout of the same pooled connection.
+        with factory() as session:
+            set_tenant(session, tenant_id)
+            value = session.execute(
+                text("SELECT current_setting('app.current_tenant', true)")
+            ).scalar()
+            assert value == tenant_id
+    finally:
+        engine.dispose()

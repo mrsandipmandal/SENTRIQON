@@ -33,6 +33,14 @@ def set_tenant(session: Session, tenant_id: str | None) -> None:
     connection. ``None`` or an empty string clears the setting; with no
     tenant set, RLS hides every tenant row (fail closed). On SQLite this
     is a no-op: there is no RLS, and isolation stays in the service layer.
+
+    The session must not be mid-transaction on a lazy checkout: with
+    ``pool_pre_ping`` the first checkout pings the pooled connection,
+    and psycopg refuses to flip ``autocommit`` while the connection is
+    still in transaction (``INTRANS``). Callers therefore bind the
+    tenant first thing on a fresh session (API: ``authenticated_session``;
+    worker: ``run_scan`` before any read), or in a new session after a
+    commit. A reused session after commit must be closed and reopened.
     """
     if session.get_bind().dialect.name != "postgresql":
         return
@@ -47,12 +55,20 @@ def _reset_tenant_on_checkin(dbapi_connection: object, _record: object) -> None:
 
     ``set_config(..., true)`` already ends at transaction close; this runs
     on check-in as a second guard so a pooled connection can never carry a
-    tenant into an unrelated transaction.
+    tenant into an unrelated transaction. The RESET must be followed by a
+    rollback: on a psycopg connection (autocommit off) the RESET opens an
+    implicit transaction, and the next checkout's pool ping (flipping
+    autocommit) then fails with "connection in transaction status
+    INTRANS". The rollback ends that empty transaction; the session-level
+    setting is already cleared.
     """
     cursor = None
     try:
         cursor = dbapi_connection.cursor()  # type: ignore[attr-defined]
         cursor.execute("RESET app.current_tenant")
+        cursor.close()
+        cursor = None
+        dbapi_connection.rollback()  # type: ignore[attr-defined]
     except Exception:  # noqa: BLE001 - a reset failure must not break checkout
         logging.getLogger(__name__).debug("tenant reset on checkin failed", exc_info=True)
     finally:

@@ -15,8 +15,25 @@
 - Restore order (proven): restore the dump into the empty database
   first. Do not run `alembic upgrade head` before the restore; the
   dump creates its own tables and stamp.
-- One old-scan findings check still needs a scan record. Treat any
-  step that has not run as untested.
+- PostgreSQL scan-findings restore proof: run 2026-12-14. Seeded tenant
+  `ten_fc4d0d10fa2fe98b`, scan `scn_c5e3298b5b48d123` (mock-lab,
+  2 findings: `fnd_abb615e84fc950ac` low and `fnd_8289b7d34c9c8eb3`
+  medium) and 2 evidence rows on disposable PG port 55432; `pg_dump -F c`
+  (82432 bytes) -> `pg_restore` exit 0 into empty DB `sentriqon_drill3_dst`,
+  stamp `b7c1d9e2a450`; pre-restore fingerprint digest
+  `57ac8ed3ca36dd3b2a5ae7f00fdf98024b77da0e1b05ebee60014fc568da7879`
+  over scan + tool_runs + findings + evidence hashes == post-restore digest
+  (digest_equal=True, all parts equal). Live API on the restored DB:
+  `GET /healthz` 200, `GET /scans/{id}` 200 status `completed`,
+  `GET /findings?scan_id=` 200 with both findings. The seed run also
+  surfaced and fixed a pooled-connection defect: the checkin
+  `RESET app.current_tenant` left a psycopg connection in transaction,
+  breaking the next checkout ping (`INTRANS`); the listener now rolls
+  back after the RESET (`db/session.py`), covered by
+  `test_pooled_connection_reusable_after_commit_with_tenant_reset`.
+- Restore order (proven): restore the dump into the empty database
+  first. Do not run `alembic upgrade head` before the restore; the
+  dump carries its own stamp.
 
 ## Backup
 
