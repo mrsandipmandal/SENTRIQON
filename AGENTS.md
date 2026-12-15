@@ -23,12 +23,13 @@
 - `SENTRIQON_Master_Technical_Specification.docx` is a formatted export of the `.md`;
   editing the `.md` makes it stale.
 - `Sentriqon Cyber Shield Logo.png` is a brand asset only.
-- Directories `services/*`, `workers/*`, `plugins/adapters/`, `plugins/catalog/`,
-  `plugins/schemas/` are **empty placeholders** (`.gitkeep`). Do not assume a module
-  exists because its directory does. The real code lives in
+- Directories `services/*`, `workers/*`, `plugins/adapters/` are **empty
+  placeholders** (`.gitkeep`). Do not assume a module exists because its
+  directory does. The real code lives in
   `apps/api/sentriqon_api/` (including `scanning/`), `apps/mcp-server/server.py`,
-  `apps/dashboard/index.html`, `packages/`, `mcp/contracts.py`, `migrations/`,
-  `scripts/` and `tests/`.
+  `apps/dashboard/index.html`, `packages/`, `plugins/catalog/catalog.json`,
+  `plugins/schemas/plugin-manifest.schema.json`, `mcp/contracts.py`,
+  `migrations/`, `scripts/` and `tests/`.
 - Phase slices implemented: Phase 4 static mobile (APK/IPA) analysis; Phase 5 static
   desktop (PE/MSI/MSIX/Mach-O/macOS app) analysis; Phase 6 static network inventory,
   Nmap adapter (parser/argv only when the `nmap` binary exists) and bounded

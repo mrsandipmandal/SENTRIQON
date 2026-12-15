@@ -34,6 +34,24 @@ def test_plugin_catalog_lists_every_adapter_with_capabilities(client: TestClient
     # Static and contract-driven adapters are listed too.
     assert {"mock-lab", "api-inventory", "websocket", "supply-chain-static"} <= set(entries)
 
+    # The checked-in catalog snapshot matches the live endpoint exactly.
+    catalog = json.loads(
+        (ROOT / "plugins" / "catalog" / "catalog.json").read_text(encoding="utf-8")
+    )
+    snapshot = {
+        item["plugin_id"]: (
+            item["name"],
+            item["version"],
+            tuple(item["capabilities"]),
+        )
+        for item in catalog["plugins"]
+    }
+    live = {
+        plugin_id: (entry["name"], entry["version"], tuple(entry["capabilities"]))
+        for plugin_id, entry in entries.items()
+    }
+    assert snapshot == live
+
 
 def test_dashboard_reads_only_existing_api_paths() -> None:
     html = (ROOT / "apps" / "dashboard" / "index.html").read_text(encoding="utf-8")
@@ -83,6 +101,11 @@ def test_package_schemas_and_template_are_present() -> None:
         "capabilities",
     }
     assert schema["additionalProperties"] is False
+
+    plugin_schema = json.loads(
+        (ROOT / "plugins" / "schemas" / "plugin-manifest.schema.json").read_text("utf-8")
+    )
+    assert plugin_schema == schema
 
     template = (ROOT / "packages" / "report-templates" / "default.html").read_text("utf-8")
     assert "{{scan_id}}" in template

@@ -69,7 +69,7 @@ section instead.
 | Dashboard | `apps/dashboard/index.html` read-only health, quota, rate-limit, retention, billing and findings panels | `tests/integration/test_interfaces.py` |
 | MCP server | `apps/mcp-server/server.py` stdio JSON-RPC with contract tools, tenant binding before the first query and read-only billing summary | `tests/unit/test_pdf_and_mcp.py`; `tests/contract/test_mcp_contract.py`; `tests/security/test_security_controls.py` |
 | Client SDK, common schemas, report templates | `packages/client-sdk/sentriqon_client.py`, `packages/common-schemas/plugin.json`, `packages/report-templates/default.html` | `tests/integration/test_interfaces.py` |
-| Plugin catalog and manifest schema/signing | `GET /api/v1/plugins` in `api/v1/router.py`; `scanning/toolchain.py` pin catalog; `scanning/plugin_signing.py`; manifest schema in `packages/common-schemas/plugin.json` | `tests/integration/test_interfaces.py`; `tests/unit/test_toolchain.py`; `tests/unit/test_pdf_and_mcp.py`; `tests/security/test_security_controls.py` |
+| Plugin catalog and manifest schema/signing | `GET /api/v1/plugins` in `api/v1/router.py`; static snapshot `plugins/catalog/catalog.json`; `scanning/toolchain.py` pin catalog; `scanning/plugin_signing.py`; manifest schema in `packages/common-schemas/plugin.json` and `plugins/schemas/plugin-manifest.schema.json` | `tests/integration/test_interfaces.py`; `tests/unit/test_toolchain.py`; `tests/unit/test_pdf_and_mcp.py`; `tests/security/test_security_controls.py` |
 | SBOM and CI dependency scanning | `scripts/generate_sbom.py`, `.github/workflows/ci.yml` `dependency-scan` job | `tests/unit/test_release_sbom.py`; local pip-audit/Trivy/Checkov equivalents on 2026-12-15 |
 
 ## Blocked on an owner decision or external review (outstanding)
