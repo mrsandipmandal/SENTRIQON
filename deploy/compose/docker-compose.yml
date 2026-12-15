@@ -43,7 +43,7 @@ services:
       dockerfile: deploy/docker/Dockerfile
     environment:
       SENTRIQON_DATABASE_URL: postgresql+psycopg://sentriqon:${SENTRIQON_PG_PASSWORD:-change-me}@postgres:5432/sentriqon
-    command: ["alembic", "-c", "migrations/alembic.ini", "upgrade", "head"]
+    command: ["uv", "run", "alembic", "-c", "migrations/alembic.ini", "upgrade", "head"]
     depends_on:
       postgres:
         condition: service_healthy

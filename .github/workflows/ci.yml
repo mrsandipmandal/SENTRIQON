@@ -48,6 +48,35 @@ jobs:
           name: sbom
           path: sbom.cdx.json
 
+  dependency-scan:
+    name: dependency and IaC scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+        with:
+          enable-cache: true
+
+      - name: Sync dependencies
+        run: uv sync --locked
+
+      - name: Python dependency audit
+        run: uv run pip-audit
+
+      - name: Export requirements for Trivy
+        run: uv export --format requirements-txt --no-hashes --all-groups > requirements.txt
+
+      - name: Trivy dependency scan (pinned 0.58.0)
+        run: >-
+          docker run --rm -v "$PWD:/work" -w /work
+          ghcr.io/aquasecurity/trivy:0.58.0
+          fs --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --no-progress requirements.txt
+
+      - name: Checkov IaC scan (pinned 3.2.0)
+        run: uvx --from checkov==3.2.0 checkov -d deploy --quiet --compact
+
   secret-scan:
     name: secret scan
     runs-on: ubuntu-latest

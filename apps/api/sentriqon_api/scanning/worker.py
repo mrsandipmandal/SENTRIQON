@@ -13,7 +13,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from sentriqon_api.config import load_settings
@@ -284,11 +284,10 @@ def _run_scan_locked(
     actor: str = "worker",
     guard: EgressGuard | None = None,
 ) -> Scan:
+    # Bind the scan's tenant for PostgreSQL RLS (ADR-0021) before the first
+    # read; the service-layer tenant filter stays authoritative underneath.
+    set_tenant(session, tenant_id)
     scan, plan, scope, target = _load(session, tenant_id=tenant_id, scan_id=scan_id)
-    # Bind the scan's tenant for PostgreSQL RLS (ADR-0021) before any
-    # further read; the initial load above goes through the service-layer
-    # tenant filter, which stays authoritative.
-    set_tenant(session, scan.tenant_id)
     if scan.status in _TERMINAL or scan.status == "running":
         return scan
 
@@ -470,12 +469,33 @@ def run_queued(session: Session, *, limit: int = 10, actor: str = "worker") -> l
     Stops at the first ``WorkerBusy``: the other worker keeps its scan and
     the rest stay queued for the next drain.
     """
+    processed: list[Scan] = []
+    if session.get_bind().dialect.name == "postgresql":
+        # PostgreSQL RLS hides rows with no tenant bound. The SECURITY
+        # DEFINER helper returns only queued (tenant_id, scan_id) pairs;
+        # run_scan binds each scan's tenant before loading it.
+        queued_pairs = session.execute(
+            text("SELECT tenant_id, scan_id FROM sentriqon_queued_scans(:limit)"),
+            {"limit": limit},
+        ).all()
+        for tenant_id, scan_id in queued_pairs:
+            try:
+                processed.append(
+                    run_scan(
+                        session,
+                        tenant_id=str(tenant_id),
+                        scan_id=str(scan_id),
+                        actor=actor,
+                    )
+                )
+            except WorkerBusy:
+                break
+        return processed
     queued = list(
         session.scalars(
             select(Scan).where(Scan.status == "queued").order_by(Scan.created_at).limit(limit)
         )
     )
-    processed: list[Scan] = []
     for scan in queued:
         try:
             processed.append(

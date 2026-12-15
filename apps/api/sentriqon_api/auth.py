@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from sentriqon_api.db.models import ApiCredential
+from sentriqon_api.db.session import set_api_key_lookup
 from sentriqon_api.errors import PolicyViolation
 from sentriqon_api.security.keys import parse_api_key, verify_api_key
 
@@ -76,6 +77,9 @@ def get_principal(request: Request, session: Session = Depends(get_session)) -> 
     if parsed is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid API key")
     lookup, _ = parsed
+    # PostgreSQL RLS (migration c4f1a2b3d4e5): bind the lookup id before
+    # reading api_credentials. The policy exposes only that lookup row.
+    set_api_key_lookup(session, lookup)
     credential = session.scalar(select(ApiCredential).where(ApiCredential.lookup_id == lookup))
     if credential is None or credential.revoked_at is not None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid API key")

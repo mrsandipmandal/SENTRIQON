@@ -18,7 +18,7 @@ def test_fresh_sqlite_reaches_current_schema_via_migrations(tmp_path: Path) -> N
 
     config = alembic_config(url)
     script = ScriptDirectory.from_config(config)
-    assert script.get_current_head() == "b7c1d9e2a450"
+    assert script.get_current_head() == "c4f1a2b3d4e5"
 
     conn = sqlite3.connect(db)
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -62,7 +62,7 @@ def test_fresh_sqlite_reaches_current_schema_via_migrations(tmp_path: Path) -> N
     artifact_cols = {row[1] for row in conn.execute("PRAGMA table_info(artifacts)")}
     assert "retention_expires_at" in artifact_cols
     stamp = conn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
-    assert stamp == "b7c1d9e2a450"
+    assert stamp == "c4f1a2b3d4e5"
     conn.close()
 
 
@@ -72,7 +72,7 @@ def test_upgrade_is_idempotent(tmp_path: Path) -> None:
     upgrade_head(url)
     upgrade_head(url)  # second run is a no-op, not an error
     conn = sqlite3.connect(db)
-    assert conn.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "b7c1d9e2a450"
+    assert conn.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "c4f1a2b3d4e5"
     conn.close()
 
 
@@ -83,5 +83,5 @@ def test_downgrade_and_reupgrade_sqlite(tmp_path: Path) -> None:
     command.downgrade(alembic_config(url), "acbcfb66823f")
     command.upgrade(alembic_config(url), "head")
     conn = sqlite3.connect(db)
-    assert conn.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "b7c1d9e2a450"
+    assert conn.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "c4f1a2b3d4e5"
     conn.close()

@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 TENANT_SETTING = "app.current_tenant"
+API_KEY_LOOKUP_SETTING = "app.api_key_lookup"
 
 
 def set_tenant(session: Session, tenant_id: str | None) -> None:
@@ -50,6 +51,23 @@ def set_tenant(session: Session, tenant_id: str | None) -> None:
     )
 
 
+def set_api_key_lookup(session: Session, lookup_id: str) -> None:
+    """Bind the API-key lookup id for PostgreSQL RLS (ADR-0026).
+
+    The ``api_credentials`` lookup happens before a tenant is known. The
+    ``api_key_lookup`` policy exposes only the credential row whose
+    ``lookup_id`` matches this transaction-local setting; an empty setting
+    matches no row (fail closed). The key hash check still verifies the
+    caller. No-op on SQLite.
+    """
+    if session.get_bind().dialect.name != "postgresql":
+        return
+    session.execute(
+        text("SELECT set_config(:name, :value, true)"),
+        {"name": API_KEY_LOOKUP_SETTING, "value": lookup_id or ""},
+    )
+
+
 def _reset_tenant_on_checkin(dbapi_connection: object, _record: object) -> None:
     """Clear the tenant setting when a connection returns to the pool.
 
@@ -66,6 +84,7 @@ def _reset_tenant_on_checkin(dbapi_connection: object, _record: object) -> None:
     try:
         cursor = dbapi_connection.cursor()  # type: ignore[attr-defined]
         cursor.execute("RESET app.current_tenant")
+        cursor.execute("RESET app.api_key_lookup")
         cursor.close()
         cursor = None
         dbapi_connection.rollback()  # type: ignore[attr-defined]

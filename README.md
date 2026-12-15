@@ -54,9 +54,11 @@ The authoritative document is
 
 Phase 10 exit work: SSO/OIDC, SAML, MFA dropped by owner decision
 (no IdP, ADR-0020); billing provider and pen-test still open (ADR-0022).
-PostgreSQL restore drills are recorded (ADR-0022, ADR-0023). Production
-readiness preparation is in `docs/operations/production-readiness.md` and
-ADR-0025; §26 approval is not claimed.
+PostgreSQL restore drills are recorded (ADR-0022, ADR-0023), and
+PostgreSQL row-level security is proven against a real PostgreSQL instance
+including API isolation (ADR-0026). Production readiness preparation is in
+`docs/operations/production-readiness.md` and ADR-0025/ADR-0026; §26
+approval is not claimed.
 
 ## Safety model
 

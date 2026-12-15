@@ -15,13 +15,18 @@ from __future__ import annotations
 
 import os
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
 from sentriqon_api.db.migrate import upgrade_head
 from sentriqon_api.db.session import make_engine, make_session_factory, set_tenant
+from sentriqon_api.main import create_app
+from sentriqon_api.services.identity import bootstrap_admin
+from tests.conftest import auth_headers
 
 URL = os.getenv("SENTRIQON_TEST_POSTGRES_URL", "")
 APP_ROLE = os.getenv("SENTRIQON_TEST_APP_ROLE", "sentriqon_app")
@@ -104,6 +109,143 @@ def test_rls_hides_other_tenants_rows_without_service_filter() -> None:
             )
             session.commit()
         owner.dispose()
+
+
+def _future_iso(days: int = 7) -> str:
+    return (datetime.now(UTC) + timedelta(days=days)).isoformat()
+
+
+def test_api_requests_are_isolated_under_postgres_rls() -> None:
+    """API over a non-owner role: two tenants cannot see each other's rows."""
+    suffix = uuid.uuid4().hex[:8]
+    upgrade_head(URL)
+    owner = create_engine(URL)
+    with Session(owner) as session:
+        _tenant_a, key_a = bootstrap_admin(
+            session,
+            tenant_name=f"RLS A {suffix}",
+            slug=f"rls-api-a-{suffix}",
+            email=f"a-{suffix}@rls.test",
+            display_name="RLS A",
+            role="security_lead",
+        )
+        _tenant_b, key_b = bootstrap_admin(
+            session,
+            tenant_name=f"RLS B {suffix}",
+            slug=f"rls-api-b-{suffix}",
+            email=f"b-{suffix}@rls.test",
+            display_name="RLS B",
+            role="security_lead",
+        )
+        session.commit()
+    owner.dispose()
+
+    app = create_app(database_url=_app_url(URL), run_migrations=False)
+
+    def create_flow(client: TestClient, key: str, host: str) -> tuple[str, str, str]:
+        headers = auth_headers(key)
+        target = client.post(
+            "/api/v1/targets",
+            json={"kind": "web", "value": f"https://{host}"},
+            headers=headers,
+        )
+        assert target.status_code == 201, target.text
+        target_id = target.json()["id"]
+        verify = client.post(
+            f"/api/v1/targets/{target_id}/verify",
+            json={"observed_token": target.json()["verification_token"]},
+            headers=headers,
+        )
+        assert verify.status_code == 200, verify.text
+        scope = client.post(
+            "/api/v1/scopes",
+            json={
+                "target_id": target_id,
+                "hosts": [host],
+                "url_prefixes": [f"https://{host}/"],
+                "ports": [443],
+                "environment": "staging",
+                "exclusions": [],
+                "allowed_test_categories": ["passive"],
+                "max_requests_per_second": 2,
+                "max_concurrency": 1,
+                "max_duration_seconds": 300,
+                "expires_at": _future_iso(),
+            },
+            headers=headers,
+        )
+        assert scope.status_code == 201, scope.text
+        auth = client.post(
+            "/api/v1/authorizations",
+            json={
+                "target_id": target_id,
+                "evidence_ref": "sow://rls-api",
+                "expires_at": _future_iso(30),
+            },
+            headers=headers,
+        )
+        assert auth.status_code == 201, auth.text
+        plan = client.post(
+            "/api/v1/scan-plans",
+            json={
+                "target_id": target_id,
+                "scope_id": scope.json()["id"],
+                "profile": "passive",
+                "environment": "staging",
+            },
+            headers=headers,
+        )
+        assert plan.status_code == 201, plan.text
+        plan_id = plan.json()["id"]
+        approval = client.post(
+            f"/api/v1/scan-plans/{plan_id}/approve",
+            json={"expires_at": _future_iso()},
+            headers=headers,
+        )
+        assert approval.status_code == 201, approval.text
+        scan = client.post(
+            "/api/v1/scans",
+            json={
+                "plan_id": plan_id,
+                "approval_id": approval.json()["id"],
+                "idempotency_key": f"rls-{suffix}-{host}",
+            },
+            headers=headers,
+        )
+        assert scan.status_code == 201, scan.text
+        scan_id = scan.json()["id"]
+        report = client.post(
+            "/api/v1/reports", json={"scan_id": scan_id, "format": "json"}, headers=headers
+        )
+        assert report.status_code == 201, report.text
+        return target_id, scan_id, report.json()["id"]
+
+    with TestClient(app) as client:
+        a_target, a_scan, a_report = create_flow(client, key_a, f"a-{suffix}.rls.test")
+        b_target, b_scan, b_report = create_flow(client, key_b, f"b-{suffix}.rls.test")
+
+        list_a = client.get("/api/v1/targets", headers=auth_headers(key_a))
+        assert list_a.status_code == 200, list_a.text
+        ids_a = {item["id"] for item in list_a.json()}
+        assert a_target in ids_a
+        assert b_target not in ids_a
+
+        list_b = client.get("/api/v1/targets", headers=auth_headers(key_b))
+        assert list_b.status_code == 200, list_b.text
+        ids_b = {item["id"] for item in list_b.json()}
+        assert b_target in ids_b
+        assert a_target not in ids_b
+
+        assert client.get(f"/api/v1/scans/{b_scan}", headers=auth_headers(key_a)).status_code == 404
+        assert (
+            client.get(f"/api/v1/reports/{b_report}", headers=auth_headers(key_a)).status_code
+            == 404
+        )
+        assert client.get(f"/api/v1/scans/{a_scan}", headers=auth_headers(key_a)).status_code == 200
+        assert (
+            client.get(f"/api/v1/reports/{a_report}", headers=auth_headers(key_a)).status_code
+            == 200
+        )
 
 
 def test_pooled_connection_reusable_after_commit_with_tenant_reset() -> None:
