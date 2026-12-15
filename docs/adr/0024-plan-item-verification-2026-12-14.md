@@ -30,7 +30,7 @@ Every file path below is relative to the repo root. Earlier ADRs write
 | No `create_all` in app code | `apps/api/sentriqon_api/main.py` calls `db.migrate.upgrade_head()`; `db/migrate.py` states there is no fallback. Only `tests/conftest.py` uses `create_all`, for throwaway SQLite fixtures |
 | RLS in a migration | `b7c1d9e2a450` enables RLS and creates the `tenant_isolation` policy on 20 tenant tables; no setting fails closed |
 | Tenant isolation under real RLS | `SENTRIQON_TEST_POSTGRES_URL=postgresql+psycopg://sandip@127.0.0.1:55432/sentriqon_drill3_src uv run pytest tests/integration/test_rls_postgres.py -v` → **2 passed** |
-| Object storage + retention | `apps/api/sentriqon_api/services/storage.py` (`ArtifactStorage`, `LocalStorage`, path-escape refusal), `apps/api/sentriqon_api/services/retention.py` (`evidence_retention_days`, `retention_expiry_for`, `purge_expired_artifacts`); tests `tests/unit/test_storage.py`, `tests/unit/test_secrets_and_retention.py` |
+| Object storage + retention | `apps/api/sentriqon_api/services/storage.py` (`ArtifactStorage`, `LocalStorage`, path-escape refusal), `apps/api/sentriqon_api/services/retention.py` (`evidence_retention_days`, `retention_expiry_for`, `purge_expired_artifacts`, `retention_status`); `GET`/`PUT /api/v1/tenant/retention` in `api/v1/router.py`; `scripts/run_retention.py` runs the purge; tests `tests/unit/test_storage.py`, `tests/unit/test_secrets_and_retention.py`, `tests/integration/test_quota_flow.py` |
 | Secret resolver + literal 422 | `apps/api/sentriqon_api/security/secrets.py` resolves `env://` and `vault://` and refuses a literal; `services/inventory.py` raises `secret_ref_required`; `tests/integration/test_api_inventory_flow.py:151` asserts the 422 |
 
 ## Phase 3 — remaining tools, scoped network sandbox, probes
@@ -105,8 +105,6 @@ report template keep their required fields.
 
 ## Still blocked on the owner (not built, not claimed)
 
-- **License file.** The owner removed `LICENSE` and said to skip it.
-  No licence file is added here.
 - **Payment provider and card charging.** The ledger is mechanical
   only (ADR-0022).
 - **Independent human pen-test.** Not done by this project itself.

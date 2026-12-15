@@ -61,6 +61,15 @@ def set_retention_days(session: Session, *, tenant_id: str, actor: str, days: in
     return tenant
 
 
+def retention_status(session: Session, *, tenant_id: str) -> dict[str, object]:
+    """Return this tenant's configured evidence retention period. Read-only."""
+    tenant = _get_tenant(session, tenant_id)
+    return {
+        "tenant_id": tenant.id,
+        "evidence_retention_days": tenant.evidence_retention_days,
+    }
+
+
 def retention_expiry_for(
     session: Session, *, tenant_id: str, created_at: datetime
 ) -> datetime | None:

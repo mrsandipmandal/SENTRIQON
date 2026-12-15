@@ -1,8 +1,8 @@
 """Phase 1 data model.
 
 Every tenant-owned table carries ``tenant_id``. Repository/service functions
-must always filter by the caller's tenant; see services/*.py. Row-level
-security (PostgreSQL) is tracked as a follow-up to this portable layer.
+must always filter by the caller's tenant; see services/*.py. PostgreSQL
+row-level security is added by migration ``b7c1d9e2a450`` (ADR-0021).
 """
 
 from __future__ import annotations

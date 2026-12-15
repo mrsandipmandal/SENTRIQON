@@ -152,5 +152,6 @@ fixtures only; none contact a third-party target.
 
 ## License
 
-AGPLv3 was chosen (ADR-0020). The owner removed the `LICENSE` file
-(commit `269e20d`). The project has no `LICENSE` file now.
+Sentriqon is licensed under the GNU Affero General Public License
+v3.0 (AGPLv3). The full text is in [`LICENSE`](./LICENSE) (official
+GNU AGPLv3 text; see ADR-0020 and ADR-0025).

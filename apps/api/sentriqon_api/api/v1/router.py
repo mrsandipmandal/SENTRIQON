@@ -27,6 +27,7 @@ from sentriqon_api.services import artifacts as artifacts_service
 from sentriqon_api.services import findings as findings_service
 from sentriqon_api.services import quotas as quotas_service
 from sentriqon_api.services import rate_limit as rate_limit_service
+from sentriqon_api.services import retention as retention_service
 
 router = APIRouter(prefix="/api/v1", tags=["v1"])
 
@@ -539,6 +540,34 @@ def set_tenant_rate_limit(
     session.commit()
     return schemas.RateLimitOut.model_validate(
         rate_limit_service.rate_limit_status(session, tenant_id=principal.tenant_id)
+    )
+
+
+@router.get("/tenant/retention", response_model=schemas.RetentionOut)
+def get_tenant_retention(
+    principal: Principal = Depends(_read_access),
+    session: Session = Depends(authenticated_session),
+) -> schemas.RetentionOut:
+    return schemas.RetentionOut.model_validate(
+        retention_service.retention_status(session, tenant_id=principal.tenant_id)
+    )
+
+
+@router.put("/tenant/retention", response_model=schemas.RetentionOut)
+def set_tenant_retention(
+    body: schemas.RetentionSetIn,
+    principal: Principal = Depends(_admin_access),
+    session: Session = Depends(authenticated_session),
+) -> schemas.RetentionOut:
+    retention_service.set_retention_days(
+        session,
+        tenant_id=principal.tenant_id,
+        actor=principal.actor,
+        days=body.evidence_retention_days,
+    )
+    session.commit()
+    return schemas.RetentionOut.model_validate(
+        retention_service.retention_status(session, tenant_id=principal.tenant_id)
     )
 
 
