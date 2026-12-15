@@ -171,6 +171,18 @@ def build_document(session: Session, *, tenant_id: str, scan_id: str) -> dict[st
             ],
             "test_plan": test_plan,
         },
+        "methodology": {
+            "approach": (
+                "Findings come from approved, scope-bound automated adapters run in "
+                "the worker. Coverage is contract-driven where customer documents "
+                "were supplied; no blind discovery or exploit confirmation runs."
+            ),
+            "test_categories": scope.allowed_test_categories,
+            "limitations": [
+                "Automated results are limited to the stated scope, tools and versions.",
+                "A clean result is not proof that the target is secure.",
+            ],
+        },
         "disclaimer": DISCLAIMER,
     }
 
@@ -179,6 +191,9 @@ def render_html(document: dict[str, Any]) -> str:
     scan = document["scan"]
     target = document["target"]
     summary = document["summary"]
+    scope = document["scope"]
+    coverage = document.get("coverage") or {}
+    methodology = document.get("methodology") or {}
     rows = []
     for finding in document["findings"]:
         rows.append(
@@ -189,6 +204,23 @@ def render_html(document: dict[str, Any]) -> str:
             f"<td>{html.escape(finding['confidence'])}</td>"
             "</tr>"
         )
+    tool_rows = []
+    for tool in document.get("tools") or []:
+        tool_rows.append(
+            "<tr>"
+            f"<td>{html.escape(str(tool.get('plugin_id', '')))}</td>"
+            f"<td>{html.escape(str(tool.get('version', '')))}</td>"
+            f"<td>{html.escape(str(tool.get('ruleset_version', '')))}</td>"
+            f"<td>{html.escape(str(tool.get('status', '')))}</td>"
+            "</tr>"
+        )
+    gap_items = "".join(
+        f"<li>{html.escape(str(item))}</li>" for item in (coverage.get("gaps") or [])
+    )
+    limitation_items = "".join(
+        f"<li>{html.escape(str(item))}</li>"
+        for item in (methodology.get("limitations") or [document["disclaimer"]])
+    )
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <title>Sentriqon report {html.escape(scan["id"])}</title></head>
@@ -200,14 +232,30 @@ def render_html(document: dict[str, Any]) -> str:
 <h2>Summary</h2>
 <p>Total findings: {summary["total"]}</p>
 <ul>{"".join(f"<li>{html.escape(k)}: {v}</li>" for k, v in summary["by_severity"].items())}</ul>
+<h2>Scope</h2>
+<p>Hosts: {html.escape(", ".join(scope.get("hosts") or []))}</p>
+<p>URL prefixes: {html.escape(", ".join(scope.get("url_prefixes") or []))}</p>
+<p>Ports: {html.escape(", ".join(str(p) for p in scope.get("ports") or []))}</p>
+<p>Exclusions: {html.escape(", ".join(scope.get("exclusions") or []))}</p>
+<p>Allowed test categories: {html.escape(", ".join(scope.get("allowed_test_categories") or []))}</p>
+<p>Scope expires at: {html.escape(str(scope.get("expires_at") or ""))}</p>
+<h2>Methodology</h2>
+<p>{html.escape(str(methodology.get("approach", "")))}</p>
+<p>Test categories: {html.escape(", ".join(methodology.get("test_categories") or []))}</p>
+<h2>Tools and versions</h2>
+<table border="1" cellpadding="4">
+<thead><tr><th>Tool</th><th>Version</th><th>Ruleset</th><th>Status</th></tr></thead>
+<tbody>{"".join(tool_rows) or '<tr><td colspan="4">No tool runs recorded</td></tr>'}</tbody>
+</table>
+<h2>Coverage gaps</h2>
+<ul>{gap_items}</ul>
 <h2>Findings</h2>
 <table border="1" cellpadding="4">
 <thead><tr><th>Severity</th><th>Title</th><th>Location</th><th>Confidence</th></tr></thead>
 <tbody>{"".join(rows) or '<tr><td colspan="4">No findings</td></tr>'}</tbody>
 </table>
-<h2>Scope</h2>
-<p>Hosts: {html.escape(", ".join(document["scope"]["hosts"]))}</p>
 <h2>Limitations</h2>
+<ul>{limitation_items}</ul>
 <p>{html.escape(document["disclaimer"])}</p>
 </body></html>
 """

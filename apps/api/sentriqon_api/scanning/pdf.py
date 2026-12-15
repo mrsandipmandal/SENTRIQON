@@ -87,8 +87,45 @@ def render_pdf(document: dict[str, Any]) -> bytes:
     add(13, "Scope")
     scope = document.get("scope", {}) or {}
     add(11, f"Hosts: {', '.join(scope.get('hosts') or [])}")
+    if scope.get("url_prefixes"):
+        add(11, f"URL prefixes: {', '.join(scope.get('url_prefixes') or [])}")
+    if scope.get("ports"):
+        add(11, f"Ports: {', '.join(str(p) for p in scope.get('ports') or [])}")
+    if scope.get("exclusions"):
+        add(11, f"Exclusions: {', '.join(scope.get('exclusions') or [])}")
+    if scope.get("allowed_test_categories"):
+        add(
+            11,
+            f"Allowed test categories: {', '.join(scope.get('allowed_test_categories') or [])}",
+        )
+    gap()
+    tools = document.get("tools") or []
+    add(13, "Tools and versions")
+    if not tools:
+        add(11, "No tool runs recorded")
+    for tool in tools:
+        add(
+            10,
+            f"{tool.get('plugin_id', '')} {tool.get('version', '')} "
+            f"ruleset {tool.get('ruleset_version', '')} status {tool.get('status', '')}",
+        )
+    gap()
+    methodology = document.get("methodology", {}) or {}
+    add(13, "Methodology")
+    if methodology.get("approach"):
+        add(10, str(methodology.get("approach")))
+    add(10, f"Test categories: {', '.join(methodology.get('test_categories') or []) or 'none'}")
+    gap()
+    add(13, "Coverage gaps")
+    gaps = (document.get("coverage", {}) or {}).get("gaps") or []
+    if not gaps:
+        add(11, "No gaps recorded")
+    for item in gaps:
+        add(10, str(item))
     gap()
     add(13, "Limitations")
+    for item in methodology.get("limitations") or []:
+        add(10, str(item))
     add(10, str(document.get("disclaimer", "")))
 
     y_top, y_bottom = 794, 48

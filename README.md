@@ -46,16 +46,17 @@ The authoritative document is
 | Trivy / Checkov sandbox (bwrap, ADR-0014) | ✅ live lab runs done (ADR-0015, ADR-0017) |
 | ZAP / Nuclei / testssl.sh adapters | 🟡 live in lab via scoped proxy (ADR-0020); scope-bound |
 | API inventory (OpenAPI JSON, GraphQL SDL, protobuf) | ✅ |
-| Schemathesis adapter | 🟡 implemented, not run (no binary here) |
+| Schemathesis adapter | 🟡 live lab run done (ADR-0024); scope-bound |
 | WebSocket contract tester (RFC 6455) | ✅ against lab fixture server |
-| Auth profiles (secret-manager references) | ✅ gate; no secret resolver yet |
+| Auth profiles (secret-manager references) | ✅ gate + `env://`/`vault://` resolver (ADR-0021) |
 | MCP transport, dashboard | ✅ stdio MCP server + read-only dashboard (ADR-0018, ADR-0022) |
 | Worker sandbox | ✅ bubblewrap for file tools (ADR-0014); network tools via host proxy + sandbox (ADR-0020) |
 
 Phase 10 exit work: SSO/OIDC, SAML, MFA dropped by owner decision
-(no IdP, ADR-0020); billing provider, pen-test and PostgreSQL
-restore drill still open (ADR-0022). Production readiness is §26;
-it is not claimed.
+(no IdP, ADR-0020); billing provider and pen-test still open (ADR-0022).
+PostgreSQL restore drills are recorded (ADR-0022, ADR-0023). Production
+readiness preparation is in `docs/operations/production-readiness.md` and
+ADR-0025; §26 approval is not claimed.
 
 ## Safety model
 

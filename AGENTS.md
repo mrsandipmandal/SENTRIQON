@@ -45,7 +45,7 @@
 ## Commands (verified working)
 ```bash
 uv sync                 # deps; lockfile uv.lock
-uv run pytest           # 289 tests (3 skipped); pythonpath = ["apps/api"] (pytest-only!)
+uv run pytest           # 302 tests (3 skipped); pythonpath = ["apps/api"] (pytest-only!)
 uv run ruff check .     # lint  (B008 ignored for fastapi.Depends)
 uv run ruff format --check .   # 166 files already formatted
 uv run mypy apps/api/sentriqon_api   # strict; 82 files
@@ -153,7 +153,7 @@ Read §2.3 (principles), §7.5, §8 (authorization/scope/egress), §9.4 (plugin 
 - **One phase at a time, in order** (§22: 0 Foundation → 10 Commercial Hardening). Phases 1–10 slices are implemented and committed, together with migrations, RLS, secret resolution, the scoped network sandbox, the Local Agent, the billing ledger, per-minute rate limits and two restore drills (ADR-0021–0023). Still open and owner-only: an independent human pen-test, a real payment provider, remote object storage, notifications and the §26 production approval. Do not finalize or claim those.
 - **MVP is a vertical slice** (§23), not "all engines at once".
 - Control plane is a **modular monolith**; split services only when justified.
-- §25 decisions given by the owner (ADR-0020, ADR-0022): deployment over MCP; no AI provider (`na`); no identity provider, so no OIDC/SAML/MFA; evidence kept indefinitely by default; Local Agent runs the whole worker process; no Burp/Nessus. The license file is restored as GNU AGPLv3 (`LICENSE`, ADR-0025). Still open: a payment provider, remote object storage, notifications, multi-step remediation approval and the §26 production approval.
+- §25 decisions given by the owner (ADR-0020, ADR-0022): deployment over MCP; no AI provider (`na`); no identity provider, so no OIDC/SAML/MFA; evidence kept indefinitely by default; Local Agent runs the whole worker process; no Burp/Nessus. The license file is restored as GNU AGPLv3 (`LICENSE`, ADR-0025). §26 preparation (review-ready threat model, readiness checklist, runtime prerequisites, adapter license register, SBOM generator, legal drafts, adversarial security suite) is in ADR-0025 and `docs/operations/production-readiness.md`; still open: a payment provider, remote object storage, notifications, multi-step remediation approval, independent human pen-test, legal review, encryption-at-rest key management and the §26 production approval.
 
 ## Testing (§18)
 - Layers so far: unit (keys, gate, egress, redaction, adapter argv/parsers, scope rules, OpenAPI/GraphQL/proto inventory, WebSocket contract and live handshake, finding lifecycle, quotas) + contract (MCP schemas) + integration (HTTP flow, roles, tenant isolation, worker→findings→report, revalidation refusal, inventory ingest → API scan → test plan, remediation flow, quota flow).

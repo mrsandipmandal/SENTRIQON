@@ -39,6 +39,15 @@ jobs:
       - name: Test
         run: uv run pytest
 
+      - name: Generate SBOM
+        run: uv run python scripts/generate_sbom.py --output sbom.cdx.json
+
+      - name: Upload SBOM
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: sbom.cdx.json
+
   secret-scan:
     name: secret scan
     runs-on: ubuntu-latest
