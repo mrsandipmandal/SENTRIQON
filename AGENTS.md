@@ -45,7 +45,7 @@
 ## Commands (verified working)
 ```bash
 uv sync                 # deps; lockfile uv.lock
-uv run pytest           # 304 tests (4 skipped); pythonpath = ["apps/api"] (pytest-only!)
+uv run pytest           # 305 tests (4 skipped); pythonpath = ["apps/api"] (pytest-only!)
 uv run ruff check .     # lint  (B008 ignored for fastapi.Depends)
 uv run ruff format --check .   # 166 files already formatted
 uv run mypy apps/api/sentriqon_api   # strict; 82 files

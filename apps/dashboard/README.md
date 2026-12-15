@@ -15,9 +15,11 @@ browser tab only; nothing is saved to localStorage.
 Views:
 
 - Health and version (`GET /healthz`)
-- Scans list (status only from the API; no scan creation here)
-- Findings list with severity filter
-- Quota and per-minute rate status
+- Monthly quota (`GET /api/v1/tenant/quota`)
+- Per-minute rate-limit status (`GET /api/v1/tenant/rate-limit`)
+- Evidence retention setting (`GET /api/v1/tenant/retention`)
+- Billing invoices (`GET /api/v1/tenant/billing/invoices`)
+- Findings list with severity filter (`GET /api/v1/findings`)
 
 The dashboard is read-only by design. Scan start, approvals, and
 finding transitions stay in the API and MCP paths, where the gate

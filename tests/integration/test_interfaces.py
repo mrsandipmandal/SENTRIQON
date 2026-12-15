@@ -42,6 +42,8 @@ def test_dashboard_reads_only_existing_api_paths() -> None:
     for path in (
         "/healthz",
         "/api/v1/tenant/quota",
+        "/api/v1/tenant/rate-limit",
+        "/api/v1/tenant/retention",
         "/api/v1/tenant/billing/invoices",
         "/api/v1/findings",
     ):
