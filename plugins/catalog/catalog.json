@@ -1,0 +1,152 @@
+{
+  "catalog_version": 1,
+  "plugins": [
+    {
+      "plugin_id": "mock-lab",
+      "name": "Sentriqon Lab Adapter",
+      "version": "1.0.0",
+      "capabilities": ["passive_scan", "bounded_active_scan"]
+    },
+    {
+      "plugin_id": "zap",
+      "name": "OWASP ZAP",
+      "version": "2.15.0",
+      "capabilities": ["passive_scan", "bounded_active_scan", "authenticated_scan"]
+    },
+    {
+      "plugin_id": "nuclei",
+      "name": "ProjectDiscovery Nuclei",
+      "version": "3.3.0",
+      "capabilities": ["passive_scan", "bounded_active_scan"]
+    },
+    {
+      "plugin_id": "tls",
+      "name": "testssl.sh",
+      "version": "3.2.3",
+      "capabilities": ["tls_configuration"]
+    },
+    {
+      "plugin_id": "api-inventory",
+      "name": "Sentriqon API inventory",
+      "version": "1.0.0",
+      "capabilities": ["api_inventory", "schema_review"]
+    },
+    {
+      "plugin_id": "schemathesis",
+      "name": "Schemathesis",
+      "version": "3.39.0",
+      "capabilities": ["api_schema_testing", "bounded_active_scan"]
+    },
+    {
+      "plugin_id": "websocket",
+      "name": "Sentriqon WebSocket contract tester",
+      "version": "1.0.0",
+      "capabilities": ["websocket_handshake", "websocket_message_contract"]
+    },
+    {
+      "plugin_id": "mobile-static",
+      "name": "Sentriqon mobile static analysis",
+      "version": "1.0.0",
+      "capabilities": [
+        "android_manifest",
+        "android_component_exposure",
+        "ios_info_plist",
+        "ios_ats",
+        "macho_header"
+      ]
+    },
+    {
+      "plugin_id": "desktop-static",
+      "name": "Sentriqon desktop static analysis",
+      "version": "1.0.0",
+      "capabilities": [
+        "pe_header",
+        "pe_hardening",
+        "pe_authenticode_presence",
+        "pe_imports",
+        "pe_dotnet",
+        "msi_summary",
+        "appx_manifest",
+        "macho_header",
+        "macos_app_bundle"
+      ]
+    },
+    {
+      "plugin_id": "network-inventory",
+      "name": "Sentriqon network scope inventory",
+      "version": "1.0.0",
+      "capabilities": [
+        "declared_host_inventory",
+        "declared_cidr_validation",
+        "declared_port_exposure"
+      ]
+    },
+    {
+      "plugin_id": "nmap",
+      "name": "Nmap",
+      "version": "7.95",
+      "capabilities": ["port_scan", "service_version"]
+    },
+    {
+      "plugin_id": "availability",
+      "name": "Controlled availability (load)",
+      "version": "1.0.0",
+      "capabilities": ["load_budget_validation", "ramp_plan", "k6_summary_parse"]
+    },
+    {
+      "plugin_id": "supply-chain-static",
+      "name": "Sentriqon supply-chain static analysis",
+      "version": "1.0.0",
+      "capabilities": [
+        "source_archive_inventory",
+        "secret_pattern_scan",
+        "dangerous_pattern_scan",
+        "ci_workflow_permissions",
+        "dockerfile_review",
+        "sbom_inventory",
+        "container_image_config",
+        "iac_template_review"
+      ]
+    },
+    {
+      "plugin_id": "trivy",
+      "name": "Trivy",
+      "version": "0.58.0",
+      "capabilities": [
+        "vulnerability_scan",
+        "secret_scan",
+        "config_scan",
+        "sbom_generation"
+      ]
+    },
+    {
+      "plugin_id": "checkov",
+      "name": "Checkov",
+      "version": "3.2.0",
+      "capabilities": [
+        "iac_policy_scan",
+        "kubernetes_manifest_scan",
+        "dockerfile_scan"
+      ]
+    },
+    {
+      "plugin_id": "semgrep",
+      "name": "Semgrep",
+      "version": "1.80.0",
+      "capabilities": ["sast_pattern_scan"]
+    },
+    {
+      "plugin_id": "threat-intel-static",
+      "name": "Sentriqon threat context (saved records)",
+      "version": "1.0.0",
+      "capabilities": [
+        "saved_threat_lookup",
+        "cve_context_match",
+        "kev_context_match",
+        "epss_context_signal",
+        "osv_context_match",
+        "finding_drafts"
+      ]
+    }
+  ]
+}

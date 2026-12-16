@@ -111,9 +111,11 @@ def test_inventory_ingest_and_assets(client: TestClient) -> None:
 def test_invalid_inventory_is_rejected(client: TestClient) -> None:
     target_id, _ = _target_and_scope(client)
 
+    # YAML OpenAPI now parses (ADR-0018); a document that is neither
+    # OpenAPI nor a supported kind is still refused.
     response = client.post(
         "/api/v1/inventory",
-        json={"target_id": target_id, "document": "openapi: 3.0.3\npaths: {}\n"},
+        json={"target_id": target_id, "document": "hello: [1, 2\n"},
     )
 
     assert response.status_code == 422

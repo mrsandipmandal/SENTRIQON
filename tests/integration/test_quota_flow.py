@@ -139,6 +139,34 @@ def test_quota_blocks_new_scan_but_replay_and_gate_errors_win(
         assert cleared.json()["max_scans_per_month"] is None
 
 
+def test_retention_route_and_rate_limit_view(
+    client: TestClient,
+    admin: tuple[Tenant, str],
+) -> None:
+    tenant, _ = admin
+    current = client.get("/api/v1/tenant/retention")
+    assert current.status_code == 200, current.text
+    assert current.json()["evidence_retention_days"] is None
+
+    updated = client.put("/api/v1/tenant/retention", json={"evidence_retention_days": 30})
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["tenant_id"] == tenant.id
+    assert updated.json()["evidence_retention_days"] == 30
+
+    # Clear back to keep forever (owner default).
+    cleared = client.put("/api/v1/tenant/retention", json={"evidence_retention_days": None})
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["evidence_retention_days"] is None
+
+    bad = client.put("/api/v1/tenant/retention", json={"evidence_retention_days": 0})
+    assert bad.status_code == 422, bad.text
+
+    # Rate-limit route is wired beside it.
+    rl = client.get("/api/v1/tenant/rate-limit")
+    assert rl.status_code == 200, rl.text
+    assert rl.json()["max_scans_per_minute"] is None
+
+
 def test_rotation_revokes_old_key(
     client: TestClient,
     session_factory: sessionmaker[Session],

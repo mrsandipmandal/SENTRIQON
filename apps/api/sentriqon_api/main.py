@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sentriqon_api import __version__
 from sentriqon_api.api.v1.router import router as v1_router
 from sentriqon_api.config import load_settings
-from sentriqon_api.db.base import Base
+from sentriqon_api.db.migrate import upgrade_head
 from sentriqon_api.db.session import make_engine, make_session_factory
 from sentriqon_api.errors import NotFound, PolicyViolation
 
@@ -35,13 +35,25 @@ def create_app(
     *,
     database_url: str | None = None,
     session_factory: sessionmaker[Session] | None = None,
+    run_migrations: bool = True,
 ) -> FastAPI:
-    """Build the API. Tests inject an in-memory session factory."""
+    """Build the API. Tests inject an in-memory session factory.
+
+    With no injected factory the app migrates its own database to head
+    (``run_migrations``) and builds an engine. ``run_migrations=False``
+    is for import-time construction only (see the module-level ``app``
+    below): it never falls back to ``create_all``.
+    """
     settings = load_settings()
     engine = None
     if session_factory is None:
-        engine = make_engine(database_url or settings.database_url)
-        Base.metadata.create_all(engine)
+        # Schema comes only from Alembic migrations (ADR-0021). A fresh
+        # database reaches the current schema through ``upgrade head``
+        # here; there is no create_all fallback.
+        database_url = database_url or settings.database_url
+        if run_migrations:
+            upgrade_head(database_url)
+        engine = make_engine(database_url)
         session_factory = make_session_factory(engine)
 
     @asynccontextmanager
@@ -69,4 +81,4 @@ def create_app(
     return app
 
 
-app = create_app()
+app = create_app(run_migrations=False)

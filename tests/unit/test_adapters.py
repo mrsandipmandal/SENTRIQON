@@ -140,13 +140,23 @@ def test_parse_nuclei_jsonl_skips_bad_lines() -> None:
 
 
 def test_parse_testssl_skips_ok() -> None:
-    data = {
-        "targetHost": "app.example.test",
-        "scanResult": [
-            {"id": "cert_chain", "severity": "OK", "port": "443", "finding": "fine"},
-            {"id": "cert_expiry", "severity": "WARN", "port": "443", "finding": "expires soon"},
-        ],
-    }
+    # testssl --jsonfile writes a flat array (lab-verified shape).
+    data = [
+        {
+            "id": "cert_chain",
+            "severity": "OK",
+            "targetHost": "app.example.test",
+            "port": "443",
+            "finding": "fine",
+        },
+        {
+            "id": "cert_expiry",
+            "severity": "WARN",
+            "targetHost": "app.example.test",
+            "port": "443",
+            "finding": "expires soon",
+        },
+    ]
 
     findings = parse_testssl_report(data)
 

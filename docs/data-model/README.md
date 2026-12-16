@@ -24,7 +24,7 @@ UTC month at the gate. See ADR-0012.
 Audit: `audit_events`.
 
 Tables for asset inventory, retest, quotas, threat intel and commercial billing
-from spec §12 arrive in later phases.
+from spec §12 are in the same model and baseline migration.
 
 ## Rules baked into the models
 
@@ -50,12 +50,23 @@ from spec §12 arrive in later phases.
   records which reference an authenticated plan uses.
 - All timestamps are stored UTC; use `db.base.as_utc` before comparing.
 
+## Foundation (ADR-0021, ADR-0022)
+
+- Schema comes only from Alembic migrations in `migrations/versions/`
+  (baseline `acbcfb66823f`, tenant RLS `b7c1d9e2a450`); app code never
+  calls `create_all`.
+- PostgreSQL row-level security: `tenant_isolation` on every tenant table,
+  keyed on `app.current_tenant`; application connections must use a
+  non-owner role.
+- Artifact bytes live in object storage (`services/storage.py`, local
+  filesystem today; remote S3/GCS stays open). Retention expiry is set at
+  ingest from `tenants.evidence_retention_days` and expired bytes are
+  purged by `scripts/run_retention.py` (`services/retention.py`).
+
 ## Not yet done
 
-- Alembic initial migration (currently `Base.metadata.create_all`).
-- PostgreSQL row-level security.
-- Artifact/evidence object storage and retention enforcement (§25.5).
-- PDF reports (renderer choice is an open decision). Multi-step
-  remediation approval is not modelled yet.
+- Remote object storage (S3/GCS): open until a deployment needs it.
+- Multi-step remediation approval and assignment notifications: open
+  product decisions.
 - Asset inventory beyond contracts (live GraphQL introspection, gRPC reflection,
   gateway exports) and `scan_steps` (§12.1).

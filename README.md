@@ -3,14 +3,18 @@
 **Universal Security Intelligence & Testing Platform**
 *One Platform. Every Attack Surface. Verified Security.*
 
-> **Status: Phase 3 — API & WebSocket (contract-driven).** The enforcement core
-> and the Phase 2 scanning pipeline are in place, and Phase 3 adds API inventory
-> from customer-supplied contracts, schema-based test plumbing and a WebSocket
-> message-contract tester. Nothing here scans the Internet: only `mock-lab`,
-> `api-inventory` and the contract-driven WebSocket checks actually execute, and
-> every network check is bound by the approved scope. ZAP, Nuclei, testssl.sh and
-> Schemathesis are implemented but no such binary is installed, so they report
-> unavailable. Do not use this to assess real systems yet.
+> **Status: Phases 1–10 implemented (bounded slices).** The enforcement core
+> and scanning pipeline are in place. Adapters that execute on this host are
+> `mock-lab`, `api-inventory`, the contract-driven `websocket` tester, the
+> offline static adapters (mobile, desktop, network inventory, supply-chain,
+> threat-intel on saved records, availability); `tls`, ZAP, Nuclei
+> and Schemathesis run live in the lab through the scoped proxy
+> (ADR-0020); Nmap refuses by design (raw sockets).
+> Trivy and Checkov have run live in the lab sandbox (ADR-0015, ADR-0017).
+> Nothing here scans the Internet: every network check is bound by the
+> approved scope, and network tools (ZAP, Nuclei, TLS, Nmap, Schemathesis)
+> refuse until a scoped-network sandbox decision exists (ADR-0014) — now superseded by ADR-0020 for lab use.
+> Do not use this to assess real systems yet.
 
 ## Read this first
 
@@ -26,9 +30,9 @@ The authoritative document is
 | Specification | ✅ v1.0 proposed baseline |
 | Repo skeleton (§21) | ✅ |
 | CI: lint, typecheck, tests, secret scan | ✅ |
-| ADRs | ✅ 0001–0005 |
+| ADRs | ✅ 0001–0017 |
 | Threat model | 🟡 Initial STRIDE/abuse cases |
-| Data model (Phases 1–3 tables) | ✅ |
+| Data model (Phases 1–10 tables) | ✅ |
 | API-key auth + RBAC | ✅ (OIDC deferred, ADR-0003) |
 | Targets, scopes, authorizations | ✅ |
 | Plans, approvals, scan-start gate | ✅ |
@@ -36,13 +40,25 @@ The authoritative document is
 | Worker process + adapter contract | ✅ (separate process, ADR-0004) |
 | Egress guard (scope, SSRF, metadata, ws/wss) | ✅ in-process (proxy/firewall still required) |
 | Lab adapter, findings, redacted evidence, JSON/HTML reports | ✅ |
-| ZAP / Nuclei / testssl.sh adapters | 🟡 implemented, not run (no binaries here) |
+| Offline static adapters (mobile, desktop, network, supply-chain, threat-intel, availability) | ✅ |
+| Finding lifecycle, retest, SARIF/CSV reports (Phase 9) | ✅ |
+| Per-tenant scan quota, credential rotation (Phase 10) | ✅ |
+| Trivy / Checkov sandbox (bwrap, ADR-0014) | ✅ live lab runs done (ADR-0015, ADR-0017) |
+| ZAP / Nuclei / testssl.sh adapters | 🟡 live in lab via scoped proxy (ADR-0020); scope-bound |
 | API inventory (OpenAPI JSON, GraphQL SDL, protobuf) | ✅ |
-| Schemathesis adapter | 🟡 implemented, not run (no binary here) |
+| Schemathesis adapter | 🟡 live lab run done (ADR-0024); scope-bound |
 | WebSocket contract tester (RFC 6455) | ✅ against lab fixture server |
-| Auth profiles (secret-manager references) | ✅ gate; no secret resolver yet |
-| MCP transport, dashboard | ⬜ later |
-| Container sandbox for workers | ⬜ required by §9.4, no runtime available here |
+| Auth profiles (secret-manager references) | ✅ gate + `env://`/`vault://` resolver (ADR-0021) |
+| MCP transport, dashboard | ✅ stdio MCP server + read-only dashboard (ADR-0018, ADR-0022) |
+| Worker sandbox | ✅ bubblewrap for file tools (ADR-0014); network tools via host proxy + sandbox (ADR-0020) |
+
+Phase 10 exit work: SSO/OIDC, SAML, MFA dropped by owner decision
+(no IdP, ADR-0020); billing provider and pen-test still open (ADR-0022).
+PostgreSQL restore drills are recorded (ADR-0022, ADR-0023), and
+PostgreSQL row-level security is proven against a real PostgreSQL instance
+including API isolation (ADR-0026). Production readiness preparation is in
+`docs/operations/production-readiness.md` and ADR-0025/ADR-0026; §26
+approval is not claimed.
 
 ## Safety model
 
@@ -96,8 +112,10 @@ uv run python scripts/run_worker.py --tenant-id ten_x --scan-id scn_y
 ```
 
 Storage defaults to SQLite at `./sentriqon.db`; set
-`SENTRIQON_DATABASE_URL=postgresql+psycopg://…` for PostgreSQL. There is no
-Alembic migration yet — tables are created with `create_all` (ADR-0003).
+`SENTRIQON_DATABASE_URL=postgresql+psycopg://…` for PostgreSQL.
+Schema is built by Alembic migrations only (`migrations/`;
+ADR-0021); `main.py`, the worker and bootstrap run
+`alembic upgrade head` at startup.
 
 ## API surface
 
@@ -137,4 +155,6 @@ fixtures only; none contact a third-party target.
 
 ## License
 
-Not yet decided (spec §25.1). Do not assume an open-source license is in force.
+Sentriqon is licensed under the GNU Affero General Public License
+v3.0 (AGPLv3). The full text is in [`LICENSE`](./LICENSE) (official
+GNU AGPLv3 text; see ADR-0020 and ADR-0025).

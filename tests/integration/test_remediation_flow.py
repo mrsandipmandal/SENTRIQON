@@ -166,7 +166,7 @@ def test_lifecycle_remediation_retest_and_reports(
         assert rows[0]["retest_status"] == "waived"
 
 
-def test_reports_reject_pdf_and_unknown_format(
+def test_pdf_report_accepted_and_unknown_format_rejected(
     client: TestClient,
     session_factory: sessionmaker[Session],
     admin: tuple[Tenant, str],
@@ -175,5 +175,15 @@ def test_reports_reject_pdf_and_unknown_format(
     with session_factory() as session:
         _, scan_id, _, _, _ = _ready(session, tenant.id)
 
+    # PDF is now an accepted format (ADR-0019).
     resp = client.post("/api/v1/reports", json={"scan_id": scan_id, "format": "pdf"})
-    assert resp.status_code == 422, resp.text
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["format"] == "pdf"
+    pdf_id = resp.json()["id"]
+    fetched = client.get(f"/api/v1/reports/{pdf_id}")
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.headers["content-type"].startswith("application/pdf")
+    assert fetched.content.startswith(b"%PDF-")
+
+    bad = client.post("/api/v1/reports", json={"scan_id": scan_id, "format": "xml"})
+    assert bad.status_code == 422, bad.text

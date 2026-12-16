@@ -10,19 +10,26 @@
   URL, contract-driven), the offline static adapters (`mobile-static`,
   `desktop-static`, `network-inventory`, `supply-chain-static`,
   `threat-intel-static`, `availability`) and `tls`. ZAP, Nuclei, testssl.sh,
-  Schemathesis, Nmap, Trivy, Checkov and Semgrep are implemented but no binary is
-  installed, so they report unavailable.
+  Schemathesis, Nmap, Trivy, Checkov and Semgrep adapters are implemented. On this
+  host the pinned binaries are installed under `~/.local/sentriqon-tools/<tool>/<version>/`
+  and each one has a recorded live lab run (ADR-0015, ADR-0017, ADR-0020, ADR-0024).
+  That folder is not on `PATH`: set `SENTRIQON_TOOLS_DIR=~/.local/sentriqon-tools` or
+  `health()`/`GET /plugins` report every tool `available=False`. On a host with no
+  binary, `health()` reports `available=False` as well.
 - **Local git history holds the phase commits** (`main`, SemVer tags recommended by
-  the spec). The remote `origin/main` also points at the same commit `2ff8a1c`
-  (verified with `git ls-remote`), so the history is already pushed. Any further
-  push needs the owner's explicit authorization (§22). Do not push unless asked.
+  the spec). `origin/main` pointed at `ec9d055` when last checked with
+  `git ls-remote`, so the history is already pushed. Any further push needs the
+  owner's explicit authorization (§22). Do not push unless asked.
 - `SENTRIQON_Master_Technical_Specification.docx` is a formatted export of the `.md`;
   editing the `.md` makes it stale.
 - `Sentriqon Cyber Shield Logo.png` is a brand asset only.
-- Directories `apps/mcp-server/`, `apps/dashboard/`, `services/*`, `workers/*`,
-  `plugins/*` are **empty placeholders** (`.gitkeep`). Do not assume a module exists
-  because its directory does. The real code lives in `apps/api/sentriqon_api/`
-  (including `scanning/`), `mcp/contracts.py`, `scripts/` and `tests/`.
+- Directories `services/*`, `workers/*`, `plugins/adapters/` are **empty
+  placeholders** (`.gitkeep`). Do not assume a module exists because its
+  directory does. The real code lives in
+  `apps/api/sentriqon_api/` (including `scanning/`), `apps/mcp-server/server.py`,
+  `apps/dashboard/index.html`, `packages/`, `plugins/catalog/catalog.json`,
+  `plugins/schemas/plugin-manifest.schema.json`, `mcp/contracts.py`,
+  `migrations/`, `scripts/` and `tests/`.
 - Phase slices implemented: Phase 4 static mobile (APK/IPA) analysis; Phase 5 static
   desktop (PE/MSI/MSIX/Mach-O/macOS app) analysis; Phase 6 static network inventory,
   Nmap adapter (parser/argv only when the `nmap` binary exists) and bounded
@@ -32,16 +39,17 @@
   and draft findings (no live feed fetch, no live AI model call); Phase 9 finding
   lifecycle, assignment, remediation and retest records plus SARIF/CSV/HTML/JSON
   reports; Phase 10 per-tenant monthly scan quota at the start gate and API-key
-  rotation/revocation. MCP is contracts only (no MCP server). See
-  `docs/adr/0006`–`docs/adr/0014` and `docs/data-model/README.md`.
+  rotation/revocation. A stdio MCP server (`apps/mcp-server/server.py`) exposes the
+  contract tools, and `packages/` holds the client SDK, plugin schema and report
+  template. See `docs/adr/0006`–`docs/adr/0023` and `docs/data-model/README.md`.
 
 ## Commands (verified working)
 ```bash
 uv sync                 # deps; lockfile uv.lock
-uv run pytest           # 238 tests; pythonpath = ["apps/api"] (pytest-only!)
+uv run pytest           # 305 tests (4 skipped); pythonpath = ["apps/api"] (pytest-only!)
 uv run ruff check .     # lint  (B008 ignored for fastapi.Depends)
-uv run ruff format --check .   # 129 files already formatted
-uv run mypy apps/api/sentriqon_api   # strict; 73 files
+uv run ruff format --check .   # 166 files already formatted
+uv run mypy apps/api/sentriqon_api   # strict; 82 files
 
 uv run uvicorn --app-dir apps/api sentriqon_api.main:app --reload
 uv run python scripts/run_worker.py --once        # drain queued scans
@@ -78,15 +86,21 @@ Storage/auth decisions are in `docs/adr/0003-phase1-auth-and-storage.md`, the
 scanning/egress decisions in `docs/adr/0004-phase2-scanning-and-egress.md`,
 the contract-driven API/WebSocket decisions in
 `docs/adr/0005-phase3-api-and-websocket.md`, and the later phase slices in
-`docs/adr/0006`–`0014`: API keys (salted PBKDF2) now, OIDC and PostgreSQL RLS
-deferred; `create_all` instead of migrations; workers are processes on this host, and the
+`docs/adr/0006`–`0014` plus `0020`–`0023`: API keys (salted PBKDF2) now; no OIDC or
+SAML (the owner decided there is no identity provider); schema comes from Alembic
+migrations and PostgreSQL row-level security, never `create_all`; a secret resolver
+(`security/secrets.py`, `env://` and `vault://`) resolves `auth_profiles.secret_ref`;
+workers are processes on this host, and the
 file-based binary adapters (trivy/checkov/semgrep) run under bubblewrap
 (`scanning/sandbox.py`, ADR-0014; refuse by default when `bwrap` is missing,
 `SENTRIQON_SANDBOX_BINARY_TOOLS=0` allows the unsandboxed dev fallback);
 `health()` version probes run under the same sandbox (no input file, no work
-dir, 10s timeout, same 1 GiB cap);
-egress is in-process, not a proxy; YAML OpenAPI and live GraphQL/gRPC
-discovery are not supported yet. Do not silently finalize those.
+dir, 10s timeout, same 1 GiB cap); network tools keep the host network namespace
+but reach the target only through the scoped loopback proxy (`scanning/proxy.py`),
+and the in-process `EgressGuard` still checks every URL first; YAML OpenAPI and
+live GraphQL/gRPC discovery are not supported yet. Do not silently finalize those.
+The §25 decisions the owner gave are in ADR-0020; the ones still open are listed at
+the end of this file.
 
 ## Non-negotiable safety invariants
 Read §2.3 (principles), §7.5, §8 (authorization/scope/egress), §9.4 (plugin security), §10.4 (AI rules) before writing any scan, worker or MCP code.
@@ -127,20 +141,20 @@ Read §2.3 (principles), §7.5, §8 (authorization/scope/egress), §9.4 (plugin 
 - SQLite drops `tzinfo` on round-trip. Always compare datetimes through `db.base.as_utc`, never raw `expires_at > now`.
 - `ruff` B008 is configured to allow `fastapi.Depends`; role dependencies are module-level singletons in `api/v1/router.py` for the same reason.
 - `ruff` isort uses `known-first-party = ["sentriqon_api"]`; without it, first-party imports are misgrouped.
-- `models.py` uses `create_all` at startup; adding a model with no migration is expected now but must be revisited before persistent deployment.
+- `main.py`, `scripts/run_worker.py`, `scripts/bootstrap.py` and `scripts/local_agent.py` run `db.migrate.upgrade_head()`. There is no `create_all` fallback in app code: a model change needs a new migration in `migrations/versions/`. Only `tests/conftest.py` still calls `create_all` for fast throwaway SQLite fixtures.
 - Adapters must degrade when the tool is absent: `health()` reports `available=False`, `build_argv` raises `AdapterUnavailable`, and the worker records a failed `ToolRun` instead of crashing the scan loop.
 - `mock-lab` is lab-only and must never be a production default (`DEFAULT_WEB_ADAPTERS` = `zap`, `nuclei`, `tls`).
-- ZAP, Nuclei, testssl.sh, Schemathesis, Nmap, Trivy, Checkov and Semgrep adapters are written and unit-tested via their report parsers but have **never been executed against a live tool** in this repo.
+- ZAP, Nuclei, testssl.sh, Schemathesis, Nmap, Trivy, Checkov and Semgrep adapters are unit-tested via their report parsers, and each one also has a recorded live lab run against the local lab fixture (ADR-0015, ADR-0017, ADR-0020). Nmap is the exception: it refuses (`NetworkToolBlocked`, raw sockets).
 - Only OpenAPI **JSON**, GraphQL **SDL** and protobuf **source** are parsed. YAML OpenAPI returns `422 invalid_inventory` on purpose; do not "fix" it without adding a parser dependency and an ADR update.
-- `auth_profiles` stores `secret_ref` only. A literal credential is rejected (`422 secret_ref_required`). There is no secret resolver yet, so authenticated scans against a live target cannot run; keep it that way rather than stashing plaintext.
+- `auth_profiles` stores `secret_ref` only. A literal credential is rejected (`422 secret_ref_required`). `security/secrets.py` resolves `env://` and `vault://` refs at scan time; a ref that does not resolve refuses the scan. Never stash plaintext.
 - WebSocket tests patch `scanning.egress.ip_is_blocked` to reach a loopback fixture server. That seam is **test-only**; loopback stays blocked in production.
-- The `bwrap` sandbox needs the `/lib` and `/lib64` binds (dynamic loader) and a `/bin` symlink (script shebangs). Sandbox bounds (ADR-0014): only the one binary file and the one artifact file bind; 1 GiB memory via `systemd-run` (missing `systemd-run` refuses the run), 500 MiB `/work` workspace killed mid-run when passed, 300s max run (worker revalidation `duration_exceeds_worker_limit`); one scan at a time via `.worker.lock` (`WorkerBusy`). The network tools (zap/nuclei/tls/nmap/schemathesis) refuse in `execute()` (`NetworkToolBlocked`); they need scoped network sandboxing, a separate decision. Version probes (`health()`) use the same sandbox without an input file or work dir; with no `bwrap`/`systemd-run` a probe reports no version (tool shows available with its pin) but a scan still refuses.
+- The `bwrap` sandbox needs the `/lib` and `/lib64` binds (dynamic loader) and a `/bin` symlink (script shebangs). Sandbox bounds (ADR-0014): only the one binary file and the one artifact file bind; 1 GiB memory via `systemd-run` (missing `systemd-run` refuses the run), 500 MiB `/work` workspace killed mid-run when passed, 300s max run (worker revalidation `duration_exceeds_worker_limit`); one scan at a time via `.worker.lock` (`WorkerBusy`). Network tools run with `--share-net` and reach the target only through the one-shot loopback proxy in `scanning/proxy.py`, which re-checks the guard and pins DNS (ADR-0020). Nmap refuses in `execute()` (`NetworkToolBlocked`) because raw sockets cannot use an HTTP CONNECT proxy. Version probes (`health()`) use the same sandbox without an input file or work dir; with no `bwrap`/`systemd-run` a probe reports no version (tool shows available with its pin) but a scan still refuses.
 
 ## Delivery constraints
-- **One phase at a time, in order** (§22: 0 Foundation → 10 Commercial Hardening). Phases 1–10 slices are implemented and committed; the remaining Phase 10 exit work (pen-test, restore drills, SSO, Local Agent, RLS) needs §25 decisions and human ops work — do not silently finalize it.
+- **One phase at a time, in order** (§22: 0 Foundation → 10 Commercial Hardening). Phases 1–10 slices are implemented and committed, together with migrations, RLS, secret resolution, the scoped network sandbox, the Local Agent, the billing ledger, per-minute rate limits and two restore drills (ADR-0021–0023). Still open and owner-only: an independent human pen-test, a real payment provider, remote object storage, notifications and the §26 production approval. Do not finalize or claim those.
 - **MVP is a vertical slice** (§23), not "all engines at once".
 - Control plane is a **modular monolith**; split services only when justified.
-- §25 open decisions (license, deployment, AI provider, identity provider, evidence retention, Local Agent scope, commercial adapters) need confirmation. `LICENSE` is intentionally absent; do not add one.
+- §25 decisions given by the owner (ADR-0020, ADR-0022): deployment over MCP; no AI provider (`na`); no identity provider, so no OIDC/SAML/MFA; evidence kept indefinitely by default; Local Agent runs the whole worker process; no Burp/Nessus. The license file is restored as GNU AGPLv3 (`LICENSE`, ADR-0025). §26 preparation (review-ready threat model, readiness checklist, runtime prerequisites, adapter license register, SBOM generator, legal drafts, adversarial security suite, CI dependency scanning, API E2E flow, and real PostgreSQL RLS API proof) is in ADR-0025/ADR-0026 and `docs/operations/production-readiness.md`; still open: a payment provider, remote object storage, notifications, multi-step remediation approval, independent human pen-test, legal review, encryption-at-rest key management and the §26 production approval.
 
 ## Testing (§18)
 - Layers so far: unit (keys, gate, egress, redaction, adapter argv/parsers, scope rules, OpenAPI/GraphQL/proto inventory, WebSocket contract and live handshake, finding lifecycle, quotas) + contract (MCP schemas) + integration (HTTP flow, roles, tenant isolation, worker→findings→report, revalidation refusal, inventory ingest → API scan → test plan, remediation flow, quota flow).

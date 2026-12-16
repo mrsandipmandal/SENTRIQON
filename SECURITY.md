@@ -2,8 +2,9 @@
 
 ## Status
 
-Sentriqon is in Phase 0 (foundation) and is **not production-ready**. Do not
-deploy it against real systems.
+Sentriqon has Phases 1–10 implemented as bounded slices but is **not
+production-ready** (§26 approval is pending). Do not deploy it against real
+systems without owner approval and the open §26 reviews.
 
 ## Reporting a vulnerability
 
@@ -14,6 +15,8 @@ customer data, credentials or active exploit payloads in the report.
 > Formal security contact and disclosure SLA: **TBD** — the public
 > `security.sentriqon.com` channel described in spec §24.2 is not yet
 > provisioned. Until then, contact the owner of this repository directly.
+> A draft policy is in [`policies/legal/vulnerability-disclosure-policy.md`](./policies/legal/vulnerability-disclosure-policy.md)
+> (needs counsel and owner approval).
 
 ## In scope
 

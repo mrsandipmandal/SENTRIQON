@@ -13,7 +13,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from sentriqon_api.config import load_settings
@@ -28,6 +28,7 @@ from sentriqon_api.db.models import (
     Target,
     ToolRun,
 )
+from sentriqon_api.db.session import set_tenant
 from sentriqon_api.errors import NotFound
 from sentriqon_api.scanning.contracts import ArtifactRef, JobSpec
 from sentriqon_api.scanning.egress import EgressGuard
@@ -100,11 +101,23 @@ def _load(
 
 
 def _job(session: Session, scan: Scan, plan: ScanPlan, scope: Scope) -> JobSpec:
+    auth_profile_record = None
     auth_profile = None
+    auth_secret = None
     if plan.auth_profile_id:
-        auth_profile = inventory.get_auth_profile(
+        auth_profile_record = inventory.get_auth_profile(
             session, tenant_id=scan.tenant_id, profile_id=plan.auth_profile_id
-        ).name
+        )
+        auth_profile = auth_profile_record.name
+        # Resolve the reference on the worker at run time. A failure raises
+        # SecretResolutionError, which the scan loop records as a failed run;
+        # it never continues unauthenticated. The value is never logged.
+        from sentriqon_api.security.secrets import resolve_secret  # noqa: PLC0415 - lazy: worker-only import
+
+        resolved = resolve_secret(
+            auth_profile_record.secret_ref, header_name=auth_profile_record.header_name
+        )
+        auth_secret = (resolved.header_name, resolved.name, resolved.value)
     return JobSpec(
         scan_id=scan.id,
         tenant_id=scan.tenant_id,
@@ -129,6 +142,7 @@ def _job(session: Session, scan: Scan, plan: ScanPlan, scope: Scope) -> JobSpec:
         auth_profile=auth_profile,
         exclusions=tuple(str(item) for item in (scope.exclusions or [])),
         allow_private=bool(scope.allow_private),
+        auth_secret=auth_secret,
         artifacts=tuple(
             ArtifactRef(
                 id=item.id,
@@ -270,6 +284,9 @@ def _run_scan_locked(
     actor: str = "worker",
     guard: EgressGuard | None = None,
 ) -> Scan:
+    # Bind the scan's tenant for PostgreSQL RLS (ADR-0021) before the first
+    # read; the service-layer tenant filter stays authoritative underneath.
+    set_tenant(session, tenant_id)
     scan, plan, scope, target = _load(session, tenant_id=tenant_id, scan_id=scan_id)
     if scan.status in _TERMINAL or scan.status == "running":
         return scan
@@ -293,7 +310,26 @@ def _run_scan_locked(
 
     scan.status = "running"
     scan.started_at = utcnow()
-    job = _job(session, scan, plan, scope)
+    session.flush()
+    try:
+        job = _job(session, scan, plan, scope)
+    except Exception as exc:  # noqa: BLE001 - a failed job build must end the scan, not strand it queued
+        # Secret resolution also lands here: a bad reference fails the run,
+        # it never continues unauthenticated.
+        scan.status = "failed"
+        scan.finished_at = utcnow()
+        scan.error = f"job setup failed: {type(exc).__name__}: {exc}"[:2000]
+        audit.record(
+            session,
+            tenant_id=tenant_id,
+            actor=actor,
+            action="scan.refused",
+            object_type="scan",
+            object_id=scan.id,
+            detail={"reason": "job_setup_failed", "error": type(exc).__name__},
+        )
+        session.flush()
+        return scan
     egress = guard or EgressGuard.from_scope(scope)
 
     if adapter_ids is not None:
@@ -433,12 +469,33 @@ def run_queued(session: Session, *, limit: int = 10, actor: str = "worker") -> l
     Stops at the first ``WorkerBusy``: the other worker keeps its scan and
     the rest stay queued for the next drain.
     """
+    processed: list[Scan] = []
+    if session.get_bind().dialect.name == "postgresql":
+        # PostgreSQL RLS hides rows with no tenant bound. The SECURITY
+        # DEFINER helper returns only queued (tenant_id, scan_id) pairs;
+        # run_scan binds each scan's tenant before loading it.
+        queued_pairs = session.execute(
+            text("SELECT tenant_id, scan_id FROM sentriqon_queued_scans(:limit)"),
+            {"limit": limit},
+        ).all()
+        for tenant_id, scan_id in queued_pairs:
+            try:
+                processed.append(
+                    run_scan(
+                        session,
+                        tenant_id=str(tenant_id),
+                        scan_id=str(scan_id),
+                        actor=actor,
+                    )
+                )
+            except WorkerBusy:
+                break
+        return processed
     queued = list(
         session.scalars(
             select(Scan).where(Scan.status == "queued").order_by(Scan.created_at).limit(limit)
         )
     )
-    processed: list[Scan] = []
     for scan in queued:
         try:
             processed.append(

@@ -1,7 +1,7 @@
 # Local single-host deployment (spec §25.2 placeholder until the owner
 # picks a production shape; see ADR-0018).
 #
-# Services: PostgreSQL (system of record), the API, and a one-shot migration
+# Services: PostgreSQL (system of record), the API, and a one-shot worker
 # runner. The worker runs only from this host's shell in the lab slice;
 # in production each worker pool member runs `scripts/run_worker.py`
 # under its own sandbox. This file is the lab shape, not a production

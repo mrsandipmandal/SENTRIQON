@@ -1,11 +1,14 @@
 """API inventory from customer-supplied contracts (spec §5.2, §12.1).
 
-Everything here is pure: it parses a documented contract (OpenAPI/Swagger JSON,
-GraphQL SDL, protobuf ``.proto``) and records what the document *says*. It never
-asserts that a protection is missing unless the document itself shows it, which
-keeps inventory findings inside the evidence rule (§2.3).
+Everything here is pure: it parses a documented contract (OpenAPI/Swagger JSON
+or YAML, GraphQL SDL, protobuf ``.proto``) and records what the document
+*says*. It never asserts that a protection is missing unless the document
+itself shows it, which keeps inventory findings inside the evidence rule
+(§2.3).
 
-YAML OpenAPI is deliberately not parsed yet: no YAML dependency is shipped.
+YAML OpenAPI is parsed with PyYAML (``safe_load``) when the text is not JSON.
+YAML with unsafe tags is refused. JSON is tried first so the common path
+stays dependency-light.
 """
 
 from __future__ import annotations
@@ -87,14 +90,27 @@ _METHODS = ("get", "put", "post", "delete", "options", "head", "patch", "trace")
 
 
 def _load_openapi(text: str) -> dict[str, Any]:
-    try:
-        document = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise InventoryDocumentError(
-            "OpenAPI/Swagger must be JSON in this build (YAML is not supported yet)"
-        ) from exc
+    stripped = text.lstrip()
+    if stripped.startswith(("{", "[")):
+        try:
+            document = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise InventoryDocumentError("OpenAPI/Swagger JSON is not valid JSON") from exc
+    else:
+        # YAML (common for hand-written OpenAPI). safe_load refuses unsafe
+        # tags such as !!python/object by raising YAMLError.
+        try:
+            import yaml  # type: ignore[import-untyped]  # noqa: PLC0415 - lazy: only YAML documents need it
+        except ImportError as exc:
+            raise InventoryDocumentError(
+                "OpenAPI/Swagger YAML needs PyYAML; install pyyaml or supply JSON"
+            ) from exc
+        try:
+            document = yaml.safe_load(text)
+        except Exception as exc:  # noqa: BLE001 - any YAML error is a bad document
+            raise InventoryDocumentError(f"OpenAPI/Swagger YAML is not valid: {exc}") from exc
     if not isinstance(document, dict) or not ("openapi" in document or "swagger" in document):
-        raise InventoryDocumentError("document is JSON but not OpenAPI/Swagger")
+        raise InventoryDocumentError("document is not OpenAPI/Swagger")
     return document
 
 

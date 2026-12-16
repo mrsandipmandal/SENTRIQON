@@ -3,7 +3,7 @@ FROM python:3.12-slim
 
 WORKDIR /app
 RUN apt-get update \
- && apt-get install -y --no-install-recommends bubblewrap systemd \
+ && apt-get install -y --no-install-recommends bubblewrap systemd-run \
  && rm -rf /var/lib/apt/lists/*
 
 COPY pyproject.toml uv.lock ./

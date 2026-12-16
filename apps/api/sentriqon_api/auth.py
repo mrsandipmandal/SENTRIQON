@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from sentriqon_api.db.models import ApiCredential
+from sentriqon_api.db.session import set_api_key_lookup
 from sentriqon_api.errors import PolicyViolation
 from sentriqon_api.security.keys import parse_api_key, verify_api_key
 
@@ -76,6 +77,9 @@ def get_principal(request: Request, session: Session = Depends(get_session)) -> 
     if parsed is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid API key")
     lookup, _ = parsed
+    # PostgreSQL RLS (migration c4f1a2b3d4e5): bind the lookup id before
+    # reading api_credentials. The policy exposes only that lookup row.
+    set_api_key_lookup(session, lookup)
     credential = session.scalar(select(ApiCredential).where(ApiCredential.lookup_id == lookup))
     if credential is None or credential.revoked_at is not None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid API key")
@@ -87,6 +91,29 @@ def get_principal(request: Request, session: Session = Depends(get_session)) -> 
         role=credential.role,
         credential_id=credential.id,
     )
+
+
+def authenticated_session(
+    request: Request, principal: Principal = Depends(get_principal)
+) -> Iterator[Session]:
+    """Yield a session already bound to the caller's tenant (ADR-0021).
+
+    ``get_principal`` needs its own lookup session (the tenant is not
+    known until the credential row is read). This dependency opens the
+    request session and sets ``app.current_tenant`` on it at once, so
+    service queries on PostgreSQL run under RLS for that tenant from
+    the first statement. Order matters: FastAPI resolves ``principal``
+    before this body runs.
+    """
+    factory = request.app.state.session_factory
+    session: Session = factory()
+    try:
+        from sentriqon_api.db.session import set_tenant  # noqa: PLC0415 - avoid import cycle at module load
+
+        set_tenant(session, principal.tenant_id)
+        yield session
+    finally:
+        session.close()
 
 
 def require_roles(*roles: str) -> Callable[..., Principal]:

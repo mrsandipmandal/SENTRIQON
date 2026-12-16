@@ -1,0 +1,57 @@
+# Sentriqon baseline semgrep ruleset (self-written, offline).
+#
+# Upstream `--config auto` needs registry access and cannot run with
+# metrics off; this committed local ruleset is the offline substitute.
+# Keep it small and pattern-only. A rule here is a code-review change.
+rules:
+  - id: sentriqon-shell-true
+    languages: [python]
+    severity: WARNING
+    message: "subprocess with shell=True runs a shell command; prefer an argv list"
+    pattern-either:
+      - pattern: subprocess.run(..., shell=True)
+      - pattern: subprocess.Popen(..., shell=True)
+      - pattern: subprocess.call(..., shell=True)
+      - pattern: os.system(...)
+    metadata:
+      cwe: "CWE-78"
+
+  - id: sentriqon-weak-hash-md5
+    languages: [python]
+    severity: WARNING
+    message: "md5 is a weak hash; do not use it for security purposes"
+    pattern-either:
+      - pattern: hashlib.md5(...)
+      - pattern: hashlib.sha1(...)
+    metadata:
+      cwe: "CWE-327"
+
+  - id: sentriqon-hardcoded-password
+    languages: [python]
+    severity: WARNING
+    message: "hard-coded password-looking literal assigned to a variable"
+    pattern: $X = "password"
+    pattern-not: $X = "password123"
+    metadata:
+      cwe: "CWE-798"
+
+  - id: sentriqon-eval-exec
+    languages: [python, javascript, typescript]
+    severity: ERROR
+    message: "eval/exec executes arbitrary code"
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: exec(...)
+    metadata:
+      cwe: "CWE-95"
+
+  - id: sentriqon-unsafe-deserialize-pickle
+    languages: [python]
+    severity: ERROR
+    message: "pickle.load/deserialize of untrusted data can execute code"
+    pattern-either:
+      - pattern: pickle.load(...)
+      - pattern: pickle.loads(...)
+      - pattern: yaml.load(..., Loader=...)
+    metadata:
+      cwe: "CWE-502"
