@@ -27,7 +27,6 @@ not sent.
 from __future__ import annotations
 
 import json
-import shutil
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -62,12 +61,8 @@ _SEVERITY = {
 TRIVY_DB_CACHE_DIR = Path.home() / ".local" / "sentriqon-tools" / "trivy-db-cache"
 
 
-def _db_cache_dir() -> Path:
-    return TRIVY_DB_CACHE_DIR
-
-
 def _require_db_cache() -> Path:
-    cache_dir = _db_cache_dir()
+    cache_dir = TRIVY_DB_CACHE_DIR
     if not (cache_dir / "db" / "trivy.db").is_file():
         raise AdapterUnavailable(
             "trivy vulnerability database is not fetched; fetch it on the host "
@@ -78,19 +73,18 @@ def _require_db_cache() -> Path:
 
 
 def _overlay_dirs(work_parent: Path) -> tuple[Path, Path]:
-    """Per-run overlay upper and work dirs under ``work_parent``.
+    """Make a fresh overlay upper and work dir under ``work_parent``.
 
-    The rest of the tree must be deleted after the run. Calls
-    here make a new folder. It must sit beside the run work dir,
-    not under it. The upper folder holds the tool writes. That
-    way, the work size watch does not count those bytes.
+    The caller deletes the whole tree after the run. The tree must
+    sit beside the run work dir, not under it, so the work size
+    watch does not count the upper bytes.
     """
     work_parent.mkdir(parents=True, exist_ok=True)
     base = Path(tempfile.mkdtemp(prefix="overlay-", dir=work_parent))
     upper = base / "upper"
     workdir = base / "work"
-    upper.mkdir(parents=True, exist_ok=True)
-    workdir.mkdir(parents=True, exist_ok=True)
+    upper.mkdir()
+    workdir.mkdir()
     return upper, workdir
 
 
@@ -114,38 +108,53 @@ def _cache_state(cache_dir: Path) -> tuple[int, int]:
     return stat.st_size, stat.st_mtime_ns
 
 
-def _rm_overlay_tree(path: Path) -> None:
-    """Delete the tree; overlayfs leaves a mode-000 ``work/work`` dir.
-
-    A plain ``rmtree`` cannot enter it. Making it traversable
-    first (the tree is ours) lets the delete finish. Any entry
-    that still fails is removed by name from its parent.
-    """
-    if not path.exists():
+def _chmod_traversable(path: Path) -> None:
+    """Make a folder readable and removable; ignore links and files."""
+    if path.is_symlink() or not path.is_dir():
         return
-    for entry in sorted(path.rglob("*"), key=lambda p: len(p.parts), reverse=True):
-        try:
-            entry.chmod(0o700)
-        except OSError:
-            pass
-        try:
-            if entry.is_dir() and not entry.is_symlink():
-                entry.rmdir()
-            else:
-                entry.unlink()
-        except OSError:
-            try:
-                entry.parent.chmod(0o700)
-                if entry.is_dir() and not entry.is_symlink():
-                    entry.rmdir()
-                else:
-                    entry.unlink()
-            except OSError:
-                pass
     try:
-        path.rmdir()
+        path.chmod(0o700)
     except OSError:
         pass
+
+
+def _remove_tree(path: Path) -> None:
+    """Delete the whole tree at ``path``; raise if a part stays behind.
+
+    Overlayfs leaves a ``work/work`` folder with mode 000 in the
+    overlay tree, and it can nest. A folder listing hides the
+    inside of such a folder, so this walks the tree top-down:
+    make one folder traversable, go inside it, clear its children,
+    then remove it. A link is removed as a link; its target is
+    never followed or chmodded. The tree is ours: every run folder
+    is made fresh by this adapter.
+    """
+    if not (path.exists() or path.is_symlink()):
+        return
+    if path.is_symlink() or not path.is_dir():
+        path.unlink()
+        return
+    _chmod_traversable(path)
+    for child in sorted(path.iterdir(), key=lambda p: p.name, reverse=True):
+        try:
+            _remove_tree(child)
+        except OSError:
+            if child.is_symlink() or not child.is_dir():
+                try:
+                    child.unlink()
+                except OSError:
+                    pass
+            else:
+                _chmod_traversable(child)
+                for grandchild in sorted(child.iterdir(), key=lambda p: p.name, reverse=True):
+                    try:
+                        _remove_tree(grandchild)
+                    except OSError:
+                        pass
+    try:
+        path.rmdir()
+    except OSError as exc:
+        raise RuntimeError(f"could not delete run folder {path}: {exc}") from exc
 
 
 class TrivyAdapter(ScannerAdapter):
@@ -236,22 +245,32 @@ class TrivyAdapter(ScannerAdapter):
                 raise RuntimeError(f"tool exited {result.returncode}: {result.stderr[:500]}")
             data = json.loads(Path(report_path).read_text(encoding="utf-8"))
         finally:
-            # No code path may skip the host cache guard below.
-            changed = _cache_state(cache_dir) != before
-            shutil.rmtree(tmp_path, ignore_errors=True)
+            # No code path may skip the host cache guard or the cleanup.
+            # A failed guard read counts as a change. Cleanup runs even
+            # when the guard read fails, and a cleanup failure raises
+            # instead of leaving run folders behind in silence.
+            guard_error: OSError | None = None
             try:
-                _rm_overlay_tree(overlay_dir)
-            except OSError:
-                pass
-            try:
-                overlay_dir.rmdir()
-            except OSError:
-                pass
+                changed = _cache_state(cache_dir) != before
+            except OSError as exc:
+                changed = True
+                guard_error = exc
+            cleanup_error: Exception | None = None
+            for folder in (tmp_path, overlay_dir):
+                try:
+                    _remove_tree(folder)
+                except (OSError, RuntimeError) as exc:
+                    if cleanup_error is None:
+                        cleanup_error = exc
             if changed:
                 raise RuntimeError(
                     "trivy scan modified the host vulnerability database; "
                     "refusing the result (ADR-0015)"
-                )
+                ) from guard_error
+            if cleanup_error is not None:
+                raise RuntimeError(
+                    f"could not delete trivy run folders: {cleanup_error}"
+                ) from cleanup_error
         return parse_trivy_report(data)
 
 
