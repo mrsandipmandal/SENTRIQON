@@ -9,6 +9,11 @@ License state: `LICENSE` at the repo root is the GNU AGPLv3 official text
 (SHA-256 `0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0`),
 matching ADR-0020/ADR-0025.
 
+Identity state: there is no identity provider (owner decision,
+ADR-0020 decision 4). Single sign-on (OIDC, SAML) and MFA are
+dropped; the API key stays the only login. Any future SSO needs a
+new ADR and owner approval before any code.
+
 | §26 requirement | Verified state | Evidence | Still needed (blocked) |
 |---|---|---|---|
 | Threat model and security architecture review approved | Draft ready for review; **not approved** | `docs/threat-model/README.md`, `docs/architecture/README.md` | Owner approval + independent review sign-off |
@@ -27,6 +32,7 @@ matching ADR-0020/ADR-0025.
 | Unit, contract, integration, E2E, regression, security suites pass | All four checks pass on this host: 305 tests collected, 0 failures, 0 errors, 4 skipped without PostgreSQL (3 PostgreSQL RLS tests, which passed 3/3 with a temporary PostgreSQL 18 cluster, plus 1 cryptography-only test); E2E added | `tests/unit`, `tests/contract`, `tests/integration`, `tests/e2e/test_primary_flow.py`, `tests/security` | Independent review sign-off |
 | SBOM, vulnerability scanning, backup/restore, incident runbooks published | **CI `dependency-scan` job wired on every CI run**; SBOM script + CI artifact; restore drills and incident runbook published | `.github/workflows/ci.yml`, `scripts/generate_sbom.py`, `docs/operations/runbooks.md`, ADR-0022/0023/0026. Local equivalents on 2026-12-15: pip-audit 0 vulns; Trivy 0.58.0 requirements scan 0 HIGH/CRITICAL; Checkov 3.2.0 `deploy/` 65 passed, 0 failed; Trivy config 0 failures. GitHub Actions run itself not triggered here | Confirm first GitHub Actions run; monitoring/alerting (owner decision) |
 | Privacy policy, terms, authorization agreement, vulnerability disclosure reviewed by counsel | Drafts prepared only; **not reviewed** | `policies/legal/*.md`, `SECURITY.md` | Qualified counsel review and owner sign-off |
+| Pen-test engagement scope prepared | Scope, limits, lab fixtures, stop conditions and report format written; **pen-test not commissioned** | `docs/operations/pentest-scope.md` | Independent tester, owner approval and result record |
 
 ## Release checks verified on this host (2026-12-15)
 
@@ -71,6 +77,10 @@ section instead.
 | Client SDK, common schemas, report templates | `packages/client-sdk/sentriqon_client.py`, `packages/common-schemas/plugin.json`, `packages/report-templates/default.html` | `tests/integration/test_interfaces.py` |
 | Plugin catalog and manifest schema/signing | `GET /api/v1/plugins` in `api/v1/router.py`; static snapshot `plugins/catalog/catalog.json`; `scanning/toolchain.py` pin catalog; `scanning/plugin_signing.py`; manifest schema in `packages/common-schemas/plugin.json` and `plugins/schemas/plugin-manifest.schema.json` | `tests/integration/test_interfaces.py`; `tests/unit/test_toolchain.py`; `tests/unit/test_pdf_and_mcp.py`; `tests/security/test_security_controls.py` |
 | SBOM and CI dependency scanning | `scripts/generate_sbom.py`, `.github/workflows/ci.yml` `dependency-scan` job | `tests/unit/test_release_sbom.py`; local pip-audit/Trivy/Checkov equivalents on 2026-12-15 |
+| Monthly invoice script | `scripts/run_billing.py` runs `billing.generate_invoice` for one or every tenant (idempotent, UTC month) | `tests/unit/test_billing.py`; `tests/unit/test_run_billing.py` |
+| Invoice PDF document | `billing.invoice_document`, `scanning/pdf.py::render_invoice_pdf`, `GET /api/v1/tenant/billing/invoices/{id}/document` | `tests/unit/test_billing.py`; `tests/integration/test_billing_api.py` |
+| Duplicate `provider_ref` refused | `services/billing.py::record_payment` raises 400 `duplicate_provider_ref` per tenant | `tests/unit/test_billing.py`; `tests/integration/test_billing_api.py` |
+| Repeatable restore drill script | `scripts/restore_drill.py` (dump, empty-target guard, restore, artifact copy, digest and file-hash check) | `tests/unit/test_restore_drill.py`; live drill result in `docs/operations/runbooks.md` |
 
 ## Blocked on an owner decision or external review (outstanding)
 
@@ -90,7 +100,9 @@ ADR-0025. The decisions below are still open and are not guessed here.
 | Monitoring and alerting stack | Choose metrics/log aggregation and alert routing, and who owns on-call | Audit trail and `/healthz` exist; no monitoring stack is wired |
 | Release/plugin signing key ownership | Assign the trusted Ed25519 key owner and rotation process | Signing verification exists; production refuses unsigned manifests; no key is issued |
 | Concrete evidence retention periods | Set default/per-engagement retention durations and any legal-hold policy | Per-tenant `evidence_retention_days` and purge tool exist; default is keep forever |
-| Independent human pen-test of Sentriqon | Commission a tester who did not build the system and approve the engagement scope | Not run; not claimed |
+| Independent human pen-test of Sentriqon | Commission a tester who did not build the system and approve the engagement scope (`docs/operations/pentest-scope.md`) | Not run; not claimed |
 | Independent review/approval of threat model, security architecture and RLS design | Name an independent reviewer and record sign-off | Drafts and PostgreSQL RLS proof exist; no sign-off |
 | Legal counsel review of privacy policy, terms, authorization agreement and vulnerability disclosure policy | Engage qualified counsel and provision a security contact channel | Drafts in `policies/legal/`; not reviewed; contact channel not provisioned |
 | §26 production approval signature | Owner gives final production approval after the rows above close | Not given and not claimed |
+
+The ordered owner-decision queue is in `docs/operations/decision-queue.md`.

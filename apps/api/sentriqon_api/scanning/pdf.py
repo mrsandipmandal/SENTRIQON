@@ -128,6 +128,43 @@ def render_pdf(document: dict[str, Any]) -> bytes:
         add(10, str(item))
     add(10, str(document.get("disclaimer", "")))
 
+    return _build_pdf(lines)
+
+
+def render_invoice_pdf(document: dict[str, Any]) -> bytes:
+    """Render an invoice ledger document as a minimal PDF 1.4 file.
+
+    Amounts are integer minor units of the stated currency. The document
+    records the ledger only: Sentriqon charges no card and moves no money.
+    """
+    lines: list[tuple[int, str]] = []
+
+    def add(size: int, text: str) -> None:
+        for wrapped in _wrap(str(text)[:600], 92):
+            lines.append((size, wrapped))
+
+    add(16, "Sentriqon Invoice")
+    add(11, f"Invoice: {document.get('id', '')}  Period: {document.get('period_key', '')}")
+    add(11, f"Tenant: {document.get('tenant_name', '')} ({document.get('tenant_id', '')})")
+    add(11, f"Status: {document.get('status', '')}  Currency: {document.get('currency', '')}")
+    add(11, f"Unit: {document.get('unit', '')}  Quantity: {document.get('quantity', 0)}")
+    add(11, f"Unit price (minor units): {document.get('unit_price_minor', 0)}")
+    add(11, f"Amount (minor units): {document.get('amount_minor', 0)}")
+    add(11, f"Paid (minor units): {document.get('paid_minor', 0)}")
+    add(11, f"Balance (minor units): {document.get('balance_minor', 0)}")
+    add(11, f"Period: {document.get('period_start', '')} .. {document.get('period_end', '')}")
+    add(11, f"Paid at: {document.get('paid_at') or 'not paid'}")
+    lines.append((6, ""))
+    add(
+        10,
+        "Amounts are integer minor units of the stated currency. This document "
+        "records the billing ledger only. Sentriqon charges no card and moves "
+        "no money.",
+    )
+    return _build_pdf(lines)
+
+
+def _build_pdf(lines: list[tuple[int, str]]) -> bytes:
     y_top, y_bottom = 794, 48
     pages: list[list[tuple[int, str]]] = []
     current: list[tuple[int, str]] = []

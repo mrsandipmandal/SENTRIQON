@@ -105,7 +105,7 @@ from inside the sandbox).
 
 | Plan item | Evidence |
 |---|---|
-| OIDC sign-on | **Dropped by owner decision** (ADR-0020 decision 4: identity provider `na`). No SSO code exists and none is claimed |
+| OIDC sign-on | **Closed: dropped by owner decision** (ADR-0020 decision 4: identity provider `na`). OIDC, SAML and MFA are out of scope; no SSO code or route exists and none is claimed. Future SSO needs a new ADR |
 | Local Agent | `scripts/local_agent.py` (whole-process launcher, loopback stays blocked for the remote API shape) |
 | Billing | `apps/api/sentriqon_api/services/billing.py` ledger (invoice draft→issued→paid, payments) with routes and tests; no payment provider (owner decision) |
 | Per-minute rate limit | `apps/api/sentriqon_api/services/rate_limit.py`, wired at `apps/api/sentriqon_api/services/scans.py:80`, column `tenants.max_scans_per_minute`, tests `tests/unit/test_phase10_slices.py` |
@@ -123,8 +123,12 @@ report template keep their required fields.
 ## Still blocked on the owner (not built, not claimed)
 
 - **Payment provider and card charging.** The ledger is mechanical
-  only (ADR-0022).
+  only (ADR-0022). Invoice documents, the monthly invoice script and
+  duplicate `provider_ref` refusal are built; charging a card still
+  waits for the owner to pick a provider (ADR-0027 when decided).
 - **Independent human pen-test.** Not done by this project itself.
+  `docs/operations/pentest-scope.md` prepares the engagement scope,
+  and `scripts/restore_drill.py` repeats the restore drill.
 - **§26 production approval** (approved threat model, independent
   review, legal review, encryption/retention proof, SBOM/dependency
   scans).

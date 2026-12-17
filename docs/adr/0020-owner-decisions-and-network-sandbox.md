@@ -40,6 +40,9 @@ production readiness (ADR-0018 stands for that).
    in ADR-0021 as defence in depth on top of the service-layer tenant
    filter; it keys on the tenant bound from the authenticated API key,
    not on an external identity.
+   This decision is closed: there is no identity provider, so OIDC,
+   SAML and MFA are dropped and no SSO code exists. If the owner
+   later needs SSO, it needs a new ADR and owner approval first.
 5. **Evidence retention period: unchanged.** The mechanics from
    ADR-0018 item 3 stay; the period itself remains unset by default
    (keep forever) until the owner sets `evidence_retention_days`

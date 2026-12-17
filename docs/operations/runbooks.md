@@ -35,6 +35,22 @@
   first. Do not run `alembic upgrade head` before the restore; the
   dump carries its own stamp.
 
+- PostgreSQL repeatable restore drill: run 2026-12-17 with
+  `scripts/restore_drill.py` on a disposable PostgreSQL 18 cluster
+  (port 55433, removed after the run; database `sentriqon_drill_src`
+  seeded with tenant `ten_aab2d479716dae56`, one artifact, and one
+  invoice from `scripts/run_billing.py --period 2026-12`, which
+  reported `created=true` then `created=false` on the second run).
+  Dump `pg_dump -F c` 81961 bytes -> `pg_restore --exit-on-error` into
+  the empty database `sentriqon_drill_dst` -> artifact directory
+  copied -> digest `d7ac3ff6ee1f7d2331b7b7c64520080e10c38ed9b8630124570557dc86f1dba4`
+  equal before and after (`digest_equal=true`), stamp
+  `c4f1a2b3d4e5` equal, artifact file sha256 matched its row
+  (`artifacts_checked=1 artifacts_match=true`), `drill_passed=true`.
+  A second run against the non-empty target was refused before any
+  restore. The script needs a database owner role and an empty target
+  database created first (`createdb`); it never drops or overwrites.
+
 ## Backup
 
 1. Stop the worker (`scripts/run_worker.py`) so no scan is writing.

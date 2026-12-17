@@ -236,6 +236,18 @@ def record_payment(
             f"payments need an issued invoice; status is {invoice.status}",
             status_code=400,
         )
+    if provider_ref is not None:
+        duplicate = session.scalar(
+            select(Payment.id).where(
+                Payment.tenant_id == tenant_id, Payment.provider_ref == provider_ref
+            )
+        )
+        if duplicate is not None:
+            raise PolicyViolation(
+                "duplicate_provider_ref",
+                f"provider_ref {provider_ref!r} is already recorded",
+                status_code=400,
+            )
     already = payments_total(session, tenant_id=tenant_id, invoice_id=invoice.id)
     if already + amount_minor > invoice.amount_minor:
         raise PolicyViolation(
@@ -304,3 +316,16 @@ def invoice_view(session: Session, invoice: Invoice) -> dict[str, object]:
         "period_end": as_utc(invoice.period_end).isoformat(),
         "created_at": as_utc(invoice.created_at).isoformat(),
     }
+
+
+def invoice_document(session: Session, *, tenant_id: str, invoice_id: str) -> dict[str, object]:
+    """Return the ledger view of one invoice plus the tenant display name.
+
+    Tenant-scoped: another tenant's invoice id raises NotFound (404).
+    """
+    invoice = _get_invoice(session, tenant_id=tenant_id, invoice_id=invoice_id)
+    tenant = _get_tenant(session, tenant_id)
+    document: dict[str, object] = dict(invoice_view(session, invoice))
+    document["tenant_name"] = tenant.name
+    document["tenant_slug"] = tenant.slug
+    return document

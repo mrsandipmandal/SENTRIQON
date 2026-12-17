@@ -21,6 +21,7 @@ from sentriqon_api.auth import (
 from sentriqon_api.db.base import as_utc
 from sentriqon_api.db.models import AuditEvent, Finding, FindingEvidence, Report
 from sentriqon_api.errors import NotFound
+from sentriqon_api.scanning import pdf as pdf_service
 from sentriqon_api.scanning import reports as reports_service
 from sentriqon_api.services import approvals, audit, billing, inventory, scopes, targets
 from sentriqon_api.services import artifacts as artifacts_service
@@ -662,6 +663,23 @@ def list_invoices(
         schemas.InvoiceOut.model_validate(billing.invoice_view(session, item))
         for item in billing.list_invoices(session, tenant_id=principal.tenant_id)
     ]
+
+
+@router.get("/tenant/billing/invoices/{invoice_id}/document")
+def get_invoice_document(
+    invoice_id: str,
+    principal: Principal = Depends(_billing_read_access),
+    session: Session = Depends(authenticated_session),
+) -> Response:
+    document = billing.invoice_document(
+        session, tenant_id=principal.tenant_id, invoice_id=invoice_id
+    )
+    body = pdf_service.render_invoice_pdf(document)
+    return Response(
+        content=body,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="{invoice_id}.pdf"'},
+    )
 
 
 @router.post("/tenant/billing/invoices/{invoice_id}/issue", response_model=schemas.InvoiceOut)
