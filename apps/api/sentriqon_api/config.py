@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from functools import lru_cache
 from pathlib import Path
 
 
@@ -41,7 +40,6 @@ class Settings:
 CONFIG_FILE = Path.home() / ".config" / "sentriqon" / ".env"
 
 
-@lru_cache(maxsize=1)
 def _read_config_file() -> dict[str, str]:
     """Read key=value pairs from the setup-generated config file."""
     values: dict[str, str] = {}

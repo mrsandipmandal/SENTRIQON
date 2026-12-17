@@ -58,8 +58,6 @@ def test_update_runs_on_configured_home(
     monkeypatch.setattr(setup, "DEFAULT_DB", db_path)
     monkeypatch.setattr(setup, "DEFAULT_ARTIFACTS", artifacts_dir)
     monkeypatch.setattr(config_mod, "CONFIG_FILE", config_dir / ".env")
-    config_mod._read_config_file.cache_clear()
-
     monkeypatch.setattr(
         "sys.argv",
         [
@@ -76,7 +74,6 @@ def test_update_runs_on_configured_home(
     )
     assert setup.main() == 0
 
-    config_mod._read_config_file.cache_clear()
     monkeypatch.setattr("sys.argv", ["sentriqon-update"])
     assert update.main() == 0
     out = capsys.readouterr().out

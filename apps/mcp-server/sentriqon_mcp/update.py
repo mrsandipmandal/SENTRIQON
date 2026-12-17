@@ -10,12 +10,14 @@ try:
 except ModuleNotFoundError:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "api"))
 
-try:
-    from . import __version__ as _VERSION
-except Exception:  # noqa: BLE001
-    _VERSION = "0.1.0"
+import importlib.metadata
 
 from sentriqon_api.config import load_settings  # noqa: E402
+
+try:
+    _VERSION = importlib.metadata.version("sentriqon")
+except importlib.metadata.PackageNotFoundError:
+    _VERSION = "0.1.0"
 from sentriqon_api.db.migrate import upgrade_head  # noqa: E402
 
 

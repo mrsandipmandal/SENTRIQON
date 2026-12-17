@@ -12,6 +12,7 @@ silently bootstrapping an unversioned schema.
 
 from __future__ import annotations
 
+import contextlib
 import os
 from pathlib import Path
 
@@ -24,14 +25,12 @@ def _resolve_migrations_dir() -> Path:
     if env:
         return Path(env)
     # Installed package: migrations shipped alongside the package.
-    try:
+    with contextlib.suppress(Exception):
         import sentriqon_api
 
         candidate = Path(sentriqon_api.__file__).resolve().parent.parent / "migrations"
         if candidate.is_dir():
             return candidate
-    except Exception:  # noqa: BLE001, S110
-        pass
     # Source checkout fallback.
     repo = Path(__file__).resolve().parents[4] / "migrations"
     if repo.is_dir():

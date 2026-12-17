@@ -23,14 +23,16 @@ try:
 except ModuleNotFoundError:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "api"))
 
-from sentriqon_api.db.migrate import upgrade_head  # noqa: E402
+import importlib.metadata
 
-try:
-    from . import __version__ as _VERSION
-except Exception:  # noqa: BLE001
-    _VERSION = "0.1.0"
+from sentriqon_api.db.migrate import upgrade_head  # noqa: E402
 from sentriqon_api.db.session import make_engine, make_session_factory  # noqa: E402
 from sentriqon_api.services.identity import bootstrap_admin  # noqa: E402
+
+try:
+    _VERSION = importlib.metadata.version("sentriqon")
+except importlib.metadata.PackageNotFoundError:
+    _VERSION = "0.1.0"
 
 CONFIG_DIR = Path.home() / ".config" / "sentriqon"
 CONFIG_FILE = CONFIG_DIR / ".env"
