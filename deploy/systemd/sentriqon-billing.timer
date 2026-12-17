@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Sentriqon monthly invoice generation on the first of each month
+
+[Timer]
+OnCalendar=*-*-01 02:00:00
+Persistent=true
+Unit=sentriqon-billing.service
+
+[Install]
+WantedBy=timers.target

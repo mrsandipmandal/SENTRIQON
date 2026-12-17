@@ -1,0 +1,24 @@
+# Sentriqon database migrations (systemd production shape, ADR-0027).
+# Run once before starting the API/worker. Uses the migration-owner
+# database URL (SENTRIQON_DATABASE_URL in sentriqon-migrate.env), while the
+# API and worker connect as the non-owner role sentriqon_app.
+[Unit]
+Description=Sentriqon database migrations
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=sentriqon
+Group=sentriqon
+WorkingDirectory=/opt/sentriqon
+EnvironmentFile=/etc/sentriqon/sentriqon-migrate.env
+ExecStart=/opt/sentriqon/.venv/bin/alembic -c migrations/alembic.ini upgrade head
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/sentriqon
+
+[Install]
+WantedBy=multi-user.target

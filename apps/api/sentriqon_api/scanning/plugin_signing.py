@@ -17,7 +17,10 @@ from __future__ import annotations
 import base64
 import json
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
+
+from sentriqon_api.config import load_settings
 
 
 @dataclass(frozen=True)
@@ -63,6 +66,64 @@ def verify_manifest_signature(
     except InvalidSignature:
         return SignatureResult("invalid", "signature does not match manifest")
     return SignatureResult("valid")
+
+
+def _crypto() -> Any:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import (  # type: ignore[import-not-found]  # noqa: PLC0415
+        Ed25519PrivateKey,
+    )
+    from cryptography.hazmat.primitives.serialization import (  # type: ignore[import-not-found]  # noqa: PLC0415
+        Encoding,
+        NoEncryption,
+        PrivateFormat,
+        PublicFormat,
+    )
+
+    return Ed25519PrivateKey, Encoding, NoEncryption, PrivateFormat, PublicFormat
+
+
+def generate_key_pair() -> tuple[bytes, bytes]:
+    """Create a new Ed25519 key pair as PEM (private, public)."""
+    try:
+        Ed25519PrivateKey, Encoding, NoEncryption, PrivateFormat, PublicFormat = _crypto()
+    except ImportError as exc:  # pragma: no cover - optional dependency
+        raise RuntimeError("cryptography package is required for plugin signing") from exc
+    private = Ed25519PrivateKey.generate()
+    private_pem = private.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption())
+    public_pem = private.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+    return private_pem, public_pem
+
+
+def sign_manifest(manifest: dict[str, Any], *, private_key_pem: bytes) -> dict[str, Any]:
+    """Return a copy of the manifest carrying a base64 Ed25519 signature."""
+    try:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import (  # type: ignore[import-not-found]  # noqa: PLC0415
+            Ed25519PrivateKey,
+        )
+        from cryptography.hazmat.primitives.serialization import (  # type: ignore[import-not-found]  # noqa: PLC0415
+            load_pem_private_key,
+        )
+    except ImportError as exc:  # pragma: no cover - optional dependency
+        raise RuntimeError("cryptography package is required for plugin signing") from exc
+    body = {k: v for k, v in manifest.items() if k != "signature"}
+    private = load_pem_private_key(private_key_pem, password=None)
+    if not isinstance(private, Ed25519PrivateKey):
+        raise ValueError("signing key is not Ed25519")
+    signature = private.sign(canonical_manifest_bytes(body))
+    signed = dict(body)
+    signed["signature"] = base64.b64encode(signature).decode("ascii")
+    return signed
+
+
+def trusted_public_key_pem_from_env() -> bytes | None:
+    """Read the operator-owned trusted public key file when configured."""
+    path = load_settings().plugin_public_key_file.strip()
+    if not path:
+        return None
+    try:
+        return Path(path).read_bytes()
+    except OSError:
+        return None
 
 
 def require_signed_in_production(

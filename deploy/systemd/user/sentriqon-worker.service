@@ -1,0 +1,14 @@
+# Sentriqon scan worker (systemd production shape, ADR-0027).
+# Install as a systemd user unit for user `sentriqon` (enable lingering
+# so it runs without an interactive login). User units are used because
+# the sandbox calls `systemd-run --user` (ADR-0014). The worker is the only
+# process that executes adapters.
+[Unit]
+Description=Sentriqon scan worker (drain queued scans)
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/sentriqon
+EnvironmentFile=/etc/sentriqon/sentriqon.env
+ExecStart=/opt/sentriqon/.venv/bin/python scripts/run_worker.py --once
+TimeoutStartSec=600

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
+from sqlalchemy import text
 from sqlalchemy.orm import Session, sessionmaker
 
 from sentriqon_api import __version__
@@ -15,6 +16,7 @@ from sentriqon_api.config import load_settings
 from sentriqon_api.db.migrate import upgrade_head
 from sentriqon_api.db.session import make_engine, make_session_factory
 from sentriqon_api.errors import NotFound, PolicyViolation
+from sentriqon_api.services import metrics
 
 
 def _problem(status: int, code: str, detail: str) -> JSONResponse:
@@ -66,6 +68,15 @@ def create_app(
 
     app.include_router(v1_router)
 
+    @app.middleware("http")
+    async def _metrics_middleware(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        response = await call_next(request)
+        if request.url.path != "/metrics":
+            metrics.METRICS.observe_http(request.method, response.status_code)
+        return response
+
     @app.exception_handler(PolicyViolation)
     async def _policy_handler(_: Request, exc: PolicyViolation) -> JSONResponse:
         return _problem(exc.status_code, exc.code, exc.detail)
@@ -74,9 +85,31 @@ def create_app(
     async def _not_found_handler(_: Request, exc: NotFound) -> JSONResponse:
         return _problem(exc.status_code, "not_found", exc.detail)
 
+    def _database_ready() -> bool:
+        try:
+            with session_factory() as session:
+                session.execute(text("SELECT 1"))
+            return True
+        except Exception:  # noqa: BLE001 - readiness probe reports the failure as 503
+            return False
+
     @app.get("/healthz", tags=["ops"])
     def healthz() -> dict[str, str]:
         return {"status": "ok", "version": __version__}
+
+    @app.get("/readyz", tags=["ops"])
+    def readyz() -> JSONResponse:
+        if _database_ready():
+            return JSONResponse({"status": "ready"})
+        return JSONResponse({"status": "not_ready"}, status_code=503)
+
+    @app.get("/metrics", tags=["ops"])
+    def metrics_endpoint() -> Response:
+        body = metrics.METRICS.render(version=__version__, ready=_database_ready())
+        return Response(
+            content=body,
+            media_type="text/plain; version=0.0.4; charset=utf-8",
+        )
 
     return app
 

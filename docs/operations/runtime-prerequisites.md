@@ -19,6 +19,11 @@ static analysis deliberately does **not** do. All scanning runs only from
 - Secrets: worker environment variables referenced by `env://NAME` or Vault
   via `VAULT_ADDR` + `VAULT_TOKEN` for `vault://path#field`. Literal secrets
   are rejected.
+- Production shape: systemd units in `deploy/systemd/` and the deployment note
+  `docs/operations/deployment.md` (ADR-0027). OS/disk-level encryption of the
+  PostgreSQL volume and artifact directory is a host prerequisite.
+- Evidence retention default is 365 days (ADR-0027); the purge timer runs
+  `scripts/run_retention.py`.
 
 ## Mobile targets (Android / iOS)
 

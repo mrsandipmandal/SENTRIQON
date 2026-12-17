@@ -60,13 +60,14 @@ from spec §12 are in the same model and baseline migration.
   non-owner role.
 - Artifact bytes live in object storage (`services/storage.py`, local
   filesystem today; remote S3/GCS stays open). Retention expiry is set at
-  ingest from `tenants.evidence_retention_days` and expired bytes are
-  purged by `scripts/run_retention.py` (`services/retention.py`).
+  ingest from `tenants.evidence_retention_days` (default 365 days, ADR-0027)
+  and expired bytes are purged by `scripts/run_retention.py` (`services/retention.py`).
+- Remediation approval is two ordered steps: `proposed` -> `lead_approved`
+  (`security_lead`) -> `approved` (`tenant_admin`) (ADR-0027).
 
 ## Not yet done
 
 - Remote object storage (S3/GCS): open until a deployment needs it.
-- Multi-step remediation approval and assignment notifications: open
-  product decisions.
+- Assignment notifications and monitoring: open product decisions.
 - Asset inventory beyond contracts (live GraphQL introspection, gRPC reflection,
   gateway exports) and `scan_steps` (§12.1).

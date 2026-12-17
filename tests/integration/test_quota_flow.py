@@ -146,17 +146,19 @@ def test_retention_route_and_rate_limit_view(
     tenant, _ = admin
     current = client.get("/api/v1/tenant/retention")
     assert current.status_code == 200, current.text
-    assert current.json()["evidence_retention_days"] is None
+    # ADR-0027: concrete 365-day default, never empty.
+    assert current.json()["evidence_retention_days"] == 365
 
     updated = client.put("/api/v1/tenant/retention", json={"evidence_retention_days": 30})
     assert updated.status_code == 200, updated.text
     assert updated.json()["tenant_id"] == tenant.id
     assert updated.json()["evidence_retention_days"] == 30
 
-    # Clear back to keep forever (owner default).
+    # Clearing to keep forever is refused (ADR-0027).
     cleared = client.put("/api/v1/tenant/retention", json={"evidence_retention_days": None})
-    assert cleared.status_code == 200, cleared.text
-    assert cleared.json()["evidence_retention_days"] is None
+    assert cleared.status_code == 422, cleared.text
+    still = client.get("/api/v1/tenant/retention")
+    assert still.json()["evidence_retention_days"] == 30
 
     bad = client.put("/api/v1/tenant/retention", json={"evidence_retention_days": 0})
     assert bad.status_code == 422, bad.text

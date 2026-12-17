@@ -1,0 +1,19 @@
+# Sentriqon retention purge (systemd production shape, ADR-0027).
+# Deletes expired artifact bytes per tenant and marks rows purged.
+[Unit]
+Description=Sentriqon artifact retention purge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=sentriqon
+Group=sentriqon
+WorkingDirectory=/opt/sentriqon
+EnvironmentFile=/etc/sentriqon/sentriqon.env
+ExecStart=/opt/sentriqon/.venv/bin/python scripts/run_retention.py
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/sentriqon

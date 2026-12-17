@@ -24,6 +24,11 @@ class Settings:
     #: Host folder with pinned tool installs (ADR-0016 layout). Empty
     #: means "resolve tools from PATH only" (image/production shape).
     tools_dir: str
+    #: Optional webhook URL for assignment notifications (ADR-0028).
+    #: Empty means notifications are disabled.
+    notification_webhook_url: str = ""
+    #: Optional path to the operator-owned plugin signing public key (PEM).
+    plugin_public_key_file: str = ""
 
 
 def load_settings() -> Settings:
@@ -35,4 +40,6 @@ def load_settings() -> Settings:
         sandbox_binary_tools=os.getenv("SENTRIQON_SANDBOX_BINARY_TOOLS", "1")
         not in {"0", "false", "False"},
         tools_dir=os.getenv("SENTRIQON_TOOLS_DIR", ""),
+        notification_webhook_url=os.getenv("SENTRIQON_NOTIFICATION_WEBHOOK_URL", ""),
+        plugin_public_key_file=os.getenv("SENTRIQON_PLUGIN_PUBLIC_KEY", ""),
     )

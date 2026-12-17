@@ -18,7 +18,7 @@ def test_fresh_sqlite_reaches_current_schema_via_migrations(tmp_path: Path) -> N
 
     config = alembic_config(url)
     script = ScriptDirectory.from_config(config)
-    assert script.get_current_head() == "c4f1a2b3d4e5"
+    assert script.get_current_head() == "e8f0a1b2c3d4"
 
     conn = sqlite3.connect(db)
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -61,8 +61,12 @@ def test_fresh_sqlite_reaches_current_schema_via_migrations(tmp_path: Path) -> N
     assert {"period_key", "amount_minor", "paid_at"} <= invoice_cols
     artifact_cols = {row[1] for row in conn.execute("PRAGMA table_info(artifacts)")}
     assert "retention_expires_at" in artifact_cols
+    tenant_col_rows = {row[1]: row for row in conn.execute("PRAGMA table_info(tenants)")}
+    # ADR-0027: retention default 365 days, column not nullable.
+    assert tenant_col_rows["evidence_retention_days"][3] == 1
+    assert str(tenant_col_rows["evidence_retention_days"][4]).strip("'") == "365"
     stamp = conn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
-    assert stamp == "c4f1a2b3d4e5"
+    assert stamp == "e8f0a1b2c3d4"
     conn.close()
 
 
@@ -72,7 +76,7 @@ def test_upgrade_is_idempotent(tmp_path: Path) -> None:
     upgrade_head(url)
     upgrade_head(url)  # second run is a no-op, not an error
     conn = sqlite3.connect(db)
-    assert conn.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "c4f1a2b3d4e5"
+    assert conn.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "e8f0a1b2c3d4"
     conn.close()
 
 
@@ -83,5 +87,5 @@ def test_downgrade_and_reupgrade_sqlite(tmp_path: Path) -> None:
     command.downgrade(alembic_config(url), "acbcfb66823f")
     command.upgrade(alembic_config(url), "head")
     conn = sqlite3.connect(db)
-    assert conn.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "c4f1a2b3d4e5"
+    assert conn.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "e8f0a1b2c3d4"
     conn.close()

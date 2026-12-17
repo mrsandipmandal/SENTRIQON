@@ -40,6 +40,7 @@ _ADMIN_ROLES = (TENANT_ADMIN, SECURITY_LEAD)
 _write_access = require_roles(*_WRITE_ROLES)
 _admin_access = require_roles(*_ADMIN_ROLES)
 _approve_access = require_roles(SECURITY_LEAD)
+_remediation_approve_access = require_roles(SECURITY_LEAD, TENANT_ADMIN)
 _audit_access = require_roles(AUDITOR, TENANT_ADMIN, PLATFORM_OWNER)
 _billing_read_access = require_roles(AUDITOR, TENANT_ADMIN, PLATFORM_OWNER, SECURITY_LEAD)
 _read_access = require_roles(SECURITY_ANALYST, SECURITY_LEAD, TENANT_ADMIN, AUDITOR, CLIENT_VIEWER)
@@ -392,6 +393,28 @@ def create_remediation(
         finding_id=finding_id,
         actor=principal.actor,
         summary=body.summary,
+    )
+    session.commit()
+    return schemas.RemediationOut.model_validate(remediation)
+
+
+@router.post(
+    "/findings/{finding_id}/remediations/{remediation_id}/approve",
+    response_model=schemas.RemediationOut,
+)
+def approve_remediation(
+    finding_id: str,
+    remediation_id: str,
+    principal: Principal = Depends(_remediation_approve_access),
+    session: Session = Depends(authenticated_session),
+) -> schemas.RemediationOut:
+    remediation = findings_service.approve_remediation(
+        session,
+        tenant_id=principal.tenant_id,
+        finding_id=finding_id,
+        remediation_id=remediation_id,
+        actor=principal.actor,
+        role=principal.role,
     )
     session.commit()
     return schemas.RemediationOut.model_validate(remediation)

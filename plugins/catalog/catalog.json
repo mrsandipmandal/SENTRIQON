@@ -91,7 +91,7 @@
       "plugin_id": "availability",
       "name": "Controlled availability (load)",
       "version": "1.0.0",
-      "capabilities": ["load_budget_validation", "ramp_plan", "k6_summary_parse"]
+      "capabilities": ["load_budget_validation", "ramp_plan", "bounded_run", "auto_stop", "k6_summary_parse"]
     },
     {
       "plugin_id": "supply-chain-static",

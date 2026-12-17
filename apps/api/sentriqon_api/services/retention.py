@@ -6,7 +6,9 @@ Bounded slice. The retention period is a per-tenant setting
 artifact files and marks the rows ``purged``. It never deletes scan,
 finding, or report rows: the record of what was tested stays, the bytes go.
 
-- A tenant with retention None keeps artifacts indefinitely (lab default).
+- Every tenant has a concrete retention period. The owner decision
+  (ADR-0027) sets the default to 365 days; a tenant admin may choose a
+  different value within 1..3650 days. Clearing to None is refused.
 - Purge is idempotent. A second run finds nothing to do.
 - Cross-tenant: every query filters by tenant_id. The purge loop lists
   expired rows across tenants only to compute each tenant's own expiry;
@@ -28,6 +30,7 @@ from sentriqon_api.services import audit
 
 MIN_RETENTION_DAYS = 1
 MAX_RETENTION_DAYS = 3650
+DEFAULT_RETENTION_DAYS = 365
 
 
 def _get_tenant(session: Session, tenant_id: str) -> Tenant:
@@ -37,9 +40,12 @@ def _get_tenant(session: Session, tenant_id: str) -> Tenant:
     return tenant
 
 
-def set_retention_days(session: Session, *, tenant_id: str, actor: str, days: int | None) -> Tenant:
-    """Set or clear (None) the evidence retention period for a tenant."""
-    if days is not None and not (MIN_RETENTION_DAYS <= days <= MAX_RETENTION_DAYS):
+def set_retention_days(session: Session, *, tenant_id: str, actor: str, days: int) -> Tenant:
+    """Set the evidence retention period for a tenant (ADR-0027).
+
+    A concrete number of days is required. None (keep forever) is refused.
+    """
+    if days is None or not (MIN_RETENTION_DAYS <= days <= MAX_RETENTION_DAYS):
         raise PolicyViolation(
             "invalid_retention",
             f"evidence_retention_days must be between {MIN_RETENTION_DAYS} and "
@@ -70,14 +76,10 @@ def retention_status(session: Session, *, tenant_id: str) -> dict[str, object]:
     }
 
 
-def retention_expiry_for(
-    session: Session, *, tenant_id: str, created_at: datetime
-) -> datetime | None:
-    """Expiry instant for one artifact of this tenant, or None if kept."""
+def retention_expiry_for(session: Session, *, tenant_id: str, created_at: datetime) -> datetime:
+    """Expiry instant for one artifact of this tenant."""
     tenant = _get_tenant(session, tenant_id)
-    days = tenant.evidence_retention_days
-    if days is None:
-        return None
+    days = tenant.evidence_retention_days or DEFAULT_RETENTION_DAYS
     return as_utc(created_at) + timedelta(days=days)
 
 

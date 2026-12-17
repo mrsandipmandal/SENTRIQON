@@ -130,17 +130,26 @@ def test_retention_expiry_and_purge(
     )
 
 
-def test_retention_none_keeps_everything(session: Session) -> None:
+def test_default_retention_is_365_days_and_clear_is_refused(session: Session) -> None:
     tenant = Tenant(name="K", slug="keep-test")
     session.add(tenant)
     session.flush()
-    assert (
-        retention.retention_expiry_for(session, tenant_id=tenant.id, created_at=datetime.now(UTC))
-        is None
-    )
+    created = datetime(2026, 1, 1, tzinfo=UTC)
+    expiry = retention.retention_expiry_for(session, tenant_id=tenant.id, created_at=created)
+    assert expiry == created + timedelta(days=365)
     with pytest.raises(PolicyViolation) as exc:
         retention.set_retention_days(session, tenant_id=tenant.id, actor="a", days=0)
     assert exc.value.code == "invalid_retention"
+    with pytest.raises(PolicyViolation) as cleared:
+        retention.set_retention_days(
+            session,
+            tenant_id=tenant.id,
+            actor="a",
+            days=None,  # type: ignore[arg-type]
+        )
+    assert cleared.value.code == "invalid_retention"
+    with pytest.raises(PolicyViolation):
+        retention.set_retention_days(session, tenant_id=tenant.id, actor="a", days=3651)
 
 
 def test_os_environ_untouched_by_other_tests() -> None:

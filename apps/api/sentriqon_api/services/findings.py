@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 from sentriqon_api.db.base import utcnow
 from sentriqon_api.db.models import Finding, Membership, Remediation, Retest
 from sentriqon_api.errors import NotFound, PolicyViolation
-from sentriqon_api.services import audit
+from sentriqon_api.services import audit, notifications
 
 # Spec section 10.1 lifecycle. resolved has no manual outgoing edge: a
 # reopened finding must pass through retest_pending first (set by
@@ -151,6 +151,24 @@ def assign_finding(
         object_id=finding.id,
         detail={"assignee_id": assignee_id, "due_at": due_at.isoformat() if due_at else None},
     )
+    if assignee_id is not None:
+        outcome = notifications.notify_finding_assigned(
+            tenant_id=tenant_id,
+            finding_id=finding.id,
+            assignee_id=assignee_id,
+            due_at=due_at,
+            actor=actor,
+        )
+        if outcome in {"sent", "failed"}:
+            audit.record(
+                session,
+                tenant_id=tenant_id,
+                actor=actor,
+                action=f"notification.{outcome}",
+                object_type="finding",
+                object_id=finding.id,
+                detail={"event": notifications.EVENT_FINDING_ASSIGNED},
+            )
     return finding
 
 
@@ -201,6 +219,83 @@ def create_remediation(
         object_type="remediation",
         object_id=remediation.id,
         detail={"finding_id": finding.id},
+    )
+    return remediation
+
+
+# Two-step remediation approval (owner decision, ADR-0027): security_lead
+# first, then tenant_admin. Status "proposed" -> "lead_approved" -> "approved".
+REMEDIATION_APPROVAL_STEPS: dict[str, tuple[str, str]] = {
+    "proposed": ("security_lead", "lead_approved"),
+    "lead_approved": ("tenant_admin", "approved"),
+}
+
+
+def _get_remediation(
+    session: Session, *, tenant_id: str, finding: Finding, remediation_id: str
+) -> Remediation:
+    remediation = session.scalar(
+        select(Remediation).where(
+            Remediation.id == remediation_id,
+            Remediation.tenant_id == tenant_id,
+            Remediation.finding_id == finding.id,
+        )
+    )
+    if remediation is None:
+        raise NotFound("remediation not found")
+    return remediation
+
+
+def approve_remediation(
+    session: Session,
+    *,
+    tenant_id: str,
+    finding_id: str,
+    remediation_id: str,
+    actor: str,
+    role: str,
+) -> Remediation:
+    """Advance one remediation approval step (ADR-0027).
+
+    Step 1 must be done by security_lead (proposed -> lead_approved).
+    Step 2 must be done by tenant_admin (lead_approved -> approved).
+    An out-of-order role or an already approved remediation is refused.
+    This records an approval only: nothing is deployed, committed or pushed.
+    """
+    finding = get_finding(session, tenant_id=tenant_id, finding_id=finding_id)
+    remediation = _get_remediation(
+        session, tenant_id=tenant_id, finding=finding, remediation_id=remediation_id
+    )
+    step = REMEDIATION_APPROVAL_STEPS.get(remediation.status)
+    if step is None:
+        raise PolicyViolation(
+            "remediation_already_decided",
+            f"remediation is already {remediation.status}",
+            status_code=400,
+        )
+    required_role, next_status = step
+    if role != required_role:
+        raise PolicyViolation(
+            "remediation_step_out_of_order",
+            f"{remediation.status} approval requires role {required_role}",
+            status_code=400,
+        )
+    old = remediation.status
+    remediation.status = next_status
+    session.flush()
+    audit.record(
+        session,
+        tenant_id=tenant_id,
+        actor=actor,
+        action="remediation.approve",
+        object_type="remediation",
+        object_id=remediation.id,
+        detail={
+            "finding_id": finding.id,
+            "from": old,
+            "to": next_status,
+            "role": role,
+        },
     )
     return remediation
 

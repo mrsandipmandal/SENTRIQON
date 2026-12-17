@@ -1,0 +1,26 @@
+# Sentriqon API (systemd production shape, owner decision ADR-0027).
+# Install under /etc/systemd/system/. The API listens on loopback only;
+# put a TLS reverse proxy in front of it. It never executes a scanner.
+[Unit]
+Description=Sentriqon API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sentriqon
+Group=sentriqon
+WorkingDirectory=/opt/sentriqon
+EnvironmentFile=/etc/sentriqon/sentriqon.env
+ExecStart=/opt/sentriqon/.venv/bin/uvicorn --app-dir apps/api sentriqon_api.main:app --host 127.0.0.1 --port 8000
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/sentriqon
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

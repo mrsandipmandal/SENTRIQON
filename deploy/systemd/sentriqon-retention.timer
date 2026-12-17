@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Sentriqon retention purge daily
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+Unit=sentriqon-retention.service
+
+[Install]
+WantedBy=timers.target

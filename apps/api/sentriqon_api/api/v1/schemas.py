@@ -335,13 +335,13 @@ class RetentionOut(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     tenant_id: str
-    evidence_retention_days: int | None
+    evidence_retention_days: int
 
 
 class RetentionSetIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    evidence_retention_days: int | None = Field(default=None, ge=1, le=3650)
+    evidence_retention_days: int = Field(ge=1, le=3650)
 
 
 class CredentialIssuedOut(BaseModel):

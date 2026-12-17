@@ -24,9 +24,9 @@ model and must not be cited as one.
 
 ## What is not built (open, not claimed)
 
-- Encryption at rest for the database and artifact files. Host disk/database
-  encryption and key management are deployment decisions; no application-level
-  KMS envelope is implemented.
+- Application-level encryption at rest. The owner decided OS/disk-level
+  encryption with host-managed keys (ADR-0027); no application-level KMS
+  envelope is implemented or claimed.
 - Remote object storage (S3/GCS), notification delivery, payment provider,
   independent human pen-test, and the §26 production approval.
 - Formal independent security architecture review and legal review.

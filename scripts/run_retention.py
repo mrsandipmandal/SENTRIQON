@@ -2,7 +2,7 @@
 """Purge expired artifact bytes for one tenant or every tenant (ADR-0021).
 
 The expiry is computed at ingest from ``tenants.evidence_retention_days``
-(``None`` keeps artifacts indefinitely). This script runs the purge job
+(default 365 days, owner decision ADR-0027; never empty). This script runs the purge job
 that deletes the expired bytes through the storage interface and marks
 the artifact rows ``purged``. It never deletes scan, finding, or report
 rows: the record of what was tested stays.

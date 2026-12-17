@@ -1,0 +1,19 @@
+# Sentriqon monthly invoice generation (systemd production shape, ADR-0027).
+# generate_invoice is idempotent per tenant and UTC month.
+[Unit]
+Description=Sentriqon monthly invoice generation
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=sentriqon
+Group=sentriqon
+WorkingDirectory=/opt/sentriqon
+EnvironmentFile=/etc/sentriqon/sentriqon.env
+ExecStart=/opt/sentriqon/.venv/bin/python scripts/run_billing.py
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/sentriqon

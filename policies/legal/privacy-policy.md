@@ -38,8 +38,9 @@ The customer tenant controls evidence retention (`evidence_retention_days`).
 When set, expired artifacts are purged by the operator-run purge command and
 rows are marked purged; audit records and finding metadata stay for the
 tenant's audit history unless a contract or law requires otherwise. By
-default evidence is kept until the customer changes the setting or requests
-deletion.
+default evidence is retained for 365 days (ADR-0027) and purged after that
+period; the customer tenant may choose a different period (1-3650 days) or
+request deletion.
 
 ## Subprocessors and transfers
 

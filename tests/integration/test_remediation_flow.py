@@ -166,6 +166,67 @@ def test_lifecycle_remediation_retest_and_reports(
         assert rows[0]["retest_status"] == "waived"
 
 
+def test_remediation_two_step_approval_lead_then_admin(
+    client: TestClient,
+    session_factory: sessionmaker[Session],
+    admin: tuple[Tenant, str],
+    make_key,
+) -> None:
+    """ADR-0027: security_lead first, then tenant_admin; order is enforced."""
+    tenant, _ = admin
+    _, analyst_key = make_key(tenant.id, "security_analyst")
+    _, lead_key = make_key(tenant.id, "security_lead")
+    _, admin_key = make_key(tenant.id, "tenant_admin")
+    with session_factory() as session:
+        _, _, fid, _, _ = _ready(session, tenant.id)
+
+    analyst = {"X-API-Key": analyst_key}
+    lead = {"X-API-Key": lead_key}
+    tenant_admin = {"X-API-Key": admin_key}
+
+    for status in ("triaged", "validated"):
+        ok = client.post(
+            f"/api/v1/findings/{fid}/transition", json={"status": status}, headers=analyst
+        )
+        assert ok.status_code == 200, ok.text
+    rem = client.post(
+        f"/api/v1/findings/{fid}/remediations",
+        json={"summary": "Encode output."},
+        headers=analyst,
+    )
+    assert rem.status_code == 201, rem.text
+    rem_id = rem.json()["id"]
+    assert rem.json()["status"] == "proposed"
+    approve_url = f"/api/v1/findings/{fid}/remediations/{rem_id}/approve"
+
+    # A non-approver role cannot call the route.
+    refused_role = client.post(approve_url, headers=analyst)
+    assert refused_role.status_code == 403, refused_role.text
+
+    # tenant_admin cannot take step 1; security_lead must go first.
+    out_of_order = client.post(approve_url, headers=tenant_admin)
+    assert out_of_order.status_code == 400, out_of_order.text
+    assert out_of_order.json()["code"] == "remediation_step_out_of_order"
+
+    step1 = client.post(approve_url, headers=lead)
+    assert step1.status_code == 200, step1.text
+    assert step1.json()["status"] == "lead_approved"
+
+    # security_lead cannot take step 2.
+    wrong_step2 = client.post(approve_url, headers=lead)
+    assert wrong_step2.status_code == 400, wrong_step2.text
+    assert wrong_step2.json()["code"] == "remediation_step_out_of_order"
+
+    step2 = client.post(approve_url, headers=tenant_admin)
+    assert step2.status_code == 200, step2.text
+    assert step2.json()["status"] == "approved"
+
+    # Already approved: further approve is refused.
+    again = client.post(approve_url, headers=tenant_admin)
+    assert again.status_code == 400, again.text
+    assert again.json()["code"] == "remediation_already_decided"
+
+
 def test_pdf_report_accepted_and_unknown_format_rejected(
     client: TestClient,
     session_factory: sessionmaker[Session],

@@ -47,9 +47,11 @@ class Tenant(Base):
     max_scans_per_month: Mapped[int | None] = mapped_column(Integer, nullable=True)
     #: Phase 10 per-minute scan-start cap (§16.1). None means no cap.
     max_scans_per_minute: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    #: Phase 10 evidence retention (§25.5 decision; see ADR-0018).
-    #: Days to keep artifacts and evidence. None means no automatic purge.
-    evidence_retention_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: Evidence retention (ADR-0018; owner decision 365-day default in ADR-0027).
+    #: Days to keep artifacts and evidence. Never empty: default 365 days.
+    evidence_retention_days: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=365, server_default="365"
+    )
     #: Billing unit price (Phase 4 step 3). Minor units (cents) per unit
     #: of ``billing_unit``; 0 means no charge is generated. Set by a tenant
     #: admin; no provider is charged by this system. See ADR-0022.
