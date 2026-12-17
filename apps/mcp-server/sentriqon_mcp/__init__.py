@@ -1,0 +1,1 @@
+"""Sentriqon MCP server package."""

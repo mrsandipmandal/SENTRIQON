@@ -1,3 +1,7 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
 [project]
 name = "sentriqon"
 version = "0.0.0"
@@ -24,8 +28,14 @@ dev = [
     "ruff>=0.6",
 ]
 
+[project.scripts]
+sentriqon-mcp = "sentriqon_mcp.server:main"
+
 [tool.uv]
-package = false
+package = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["apps/api/sentriqon_api", "apps/mcp-server/sentriqon_mcp"]
 
 [tool.pytest.ini_options]
 pythonpath = ["apps/api"]
