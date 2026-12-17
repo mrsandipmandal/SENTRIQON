@@ -58,6 +58,14 @@ uv run python scripts/run_worker.py --tenant-id ten_x --scan-id scn_y
 # create a tenant + credential, prints the API key once
 uv run python scripts/bootstrap.py --tenant Acme --slug acme \
   --email admin@acme.test --name "Acme Admin" --role security_lead
+
+# MCP server (stdio). Installable as a package; run via uvx or the entry point:
+uvx --from . sentriqon-mcp
+# or, after install:
+sentriqon-mcp
+# Required env: SENTRIQON_TENANT_ID (tenant id). Optional: SENTRIQON_ACTOR
+# (default "mcp"), SENTRIQON_DATABASE_URL, SENTRIQON_ARTIFACT_DIR (same as API).
+# CORS: SENTRIQON_CORS_ALLOWED_ORIGINS (comma-separated). Empty = localhost only.
 ```
 `sentriqon_api` is **not installed**. Pytest resolves it via `pythonpath`;
 uvicorn needs `--app-dir apps/api` (or `PYTHONPATH=apps/api`). Scripts do the same

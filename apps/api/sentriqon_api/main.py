@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.orm import Session, sessionmaker
@@ -76,6 +77,26 @@ def create_app(
         if request.url.path != "/metrics":
             metrics.METRICS.observe_http(request.method, response.status_code)
         return response
+
+    # CORS: production uses an explicit, reviewed origin list from config;
+    # development falls back to localhost origins only.
+    allowed_origins = [
+        origin.strip() for origin in settings.cors_allowed_origins.split(",") if origin.strip()
+    ]
+    if allowed_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=allowed_origins,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
+    else:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?$",
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
 
     @app.exception_handler(PolicyViolation)
     async def _policy_handler(_: Request, exc: PolicyViolation) -> JSONResponse:

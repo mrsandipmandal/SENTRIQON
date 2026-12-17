@@ -142,6 +142,36 @@ python3 -m http.server 8001 --directory apps/dashboard
 
 ব্রাউজারে `http://127.0.0.1:8001` খুলুন। API base `http://127.0.0.1:8000` এবং API key দিন।
 
+## ১২. MCP সার্ভার (ঐচ্ছিক)
+
+MCP সার্ভার প্যাকেজ হিসেবে ইনস্টল করে চালানো যায়:
+
+```bash
+uvx --from . sentriqon-mcp
+```
+
+অথবা ইনস্টল করা থাকলে এন্ট্রি পয়েন্ট দিয়ে:
+
+```bash
+sentriqon-mcp
+```
+
+প্রয়োজনীয় পরিবেশ ভেরিয়েবল:
+
+- `SENTRIQON_TENANT_ID` (বাধ্যতামূলক) — টেন্যান্ট আইডি।
+- `SENTRIQON_DATABASE_URL` — ডেটাবেস URL (ডিফল্ট SQLite)।
+- `SENTRIQON_ARTIFACT_DIR` — আর্টিফ্যাক্ট ফোল্ডার।
+- `SENTRIQON_ACTOR` (ঐচ্ছিক) — অ্যাক্টর নাম, ডিফল্ট `mcp`।
+- `SENTRIQON_CORS_ALLOWED_ORIGINS` (ঐচ্ছিক) — কমা-বিচ্ছিন্ন origin তালিকা; খালি হলে শুধু localhost।
+
+উদাহরণ:
+
+```bash
+SENTRIQON_TENANT_ID=ten_xxx \
+SENTRIQON_DATABASE_URL=sqlite:////tmp/sentriqon-demo/demo.db \
+uvx --from . sentriqon-mcp
+```
+
 ## মনে রাখবেন
 
 - API key একবার দেখায়, হারিয়ে গেলে নতুন বানাতে হবে।

@@ -6,7 +6,7 @@ It never scans, never logs in, and never stores a secret in the page.
 Open `index.html` from a local static server:
 
 ```bash
-python3 -m http.server 8000 --directory apps/dashboard
+python3 -m http.server 8001 --directory apps/dashboard
 ```
 
 Then set the API base and API key in the form. The key stays in the

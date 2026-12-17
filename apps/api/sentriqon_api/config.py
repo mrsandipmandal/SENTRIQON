@@ -29,6 +29,9 @@ class Settings:
     notification_webhook_url: str = ""
     #: Optional path to the operator-owned plugin signing public key (PEM).
     plugin_public_key_file: str = ""
+    #: Comma-separated list of allowed CORS origins for production. Empty
+    #: means localhost origins only (development default).
+    cors_allowed_origins: str = ""
 
 
 def load_settings() -> Settings:
@@ -42,4 +45,5 @@ def load_settings() -> Settings:
         tools_dir=os.getenv("SENTRIQON_TOOLS_DIR", ""),
         notification_webhook_url=os.getenv("SENTRIQON_NOTIFICATION_WEBHOOK_URL", ""),
         plugin_public_key_file=os.getenv("SENTRIQON_PLUGIN_PUBLIC_KEY", ""),
+        cors_allowed_origins=os.getenv("SENTRIQON_CORS_ALLOWED_ORIGINS", ""),
     )

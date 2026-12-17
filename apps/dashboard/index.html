@@ -1,40 +1,120 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><title>Sentriqon Dashboard</title>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sentriqon Dashboard</title>
 <style>
-body{font-family:system-ui,sans-serif;margin:2rem;max-width:900px}
-table{border-collapse:collapse;width:100%}th,td{border:1px solid #999;padding:.3rem .5rem;text-align:left}
-label{display:block;margin:.5rem 0}input{width:100%;padding:.4rem}
-button{padding:.5rem 1rem;margin-top:.5rem}section{margin-top:2rem}
-.err{color:#b00}.ok{color:#060}
-</style></head>
+:root{
+  --bg:#050a05;--panel:#0a140a;--border:#1a3a1a;--fg:#b6ffb6;--muted:#5a9a5a;
+  --accent:#39ff14;--danger:#ff5555;--ok:#39ff14;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--fg);
+  font-family:"JetBrains Mono","Fira Code",ui-monospace,monospace;font-size:14px}
+#rain{position:fixed;inset:0;z-index:0;opacity:.18;pointer-events:none}
+.wrap{position:relative;z-index:1;max-width:1100px;margin:0 auto;padding:2rem 1.5rem}
+h1{color:var(--accent);letter-spacing:.08em;text-shadow:0 0 8px #39ff1466;margin:0 0 .25rem}
+.sub{color:var(--muted);margin:0 0 1.5rem}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:10px;
+  padding:1.25rem;margin-bottom:1.25rem;box-shadow:0 0 0 1px #000 inset}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:1.25rem}
+label{display:block;margin:.4rem 0;font-size:.85rem;color:var(--muted)}
+input,select{width:100%;padding:.5rem .6rem;background:#020602;color:var(--fg);
+  border:1px solid var(--border);border-radius:6px;font:inherit}
+input:focus,select:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 2px #39ff1433}
+button{padding:.55rem 1.4rem;margin-top:.6rem;background:var(--accent);color:#000;
+  border:none;border-radius:6px;font:inherit;font-weight:700;cursor:pointer}
+button:hover{filter:brightness(1.15)}
+button:active{transform:translateY(1px)}
+#msg{margin:.75rem 0 0;font-weight:600}
+.ok{color:var(--ok)} .err{color:var(--danger)}
+h2{color:var(--accent);font-size:1rem;letter-spacing:.06em;margin:0 0 .6rem;
+  text-transform:uppercase}
+pre{background:#020602;border:1px solid var(--border);border-radius:6px;
+  padding:.75rem;overflow:auto;max-height:260px;margin:0;font-size:.8rem;line-height:1.4}
+table{width:100%;border-collapse:collapse;font-size:.85rem}
+th,td{border:1px solid var(--border);padding:.4rem .5rem;text-align:left}
+th{background:#061206;color:var(--accent)}
+tbody tr:hover{background:#0a1a0a}
+.badge{display:inline-block;padding:.1rem .45rem;border-radius:4px;font-size:.75rem;
+  background:#061206;border:1px solid var(--border)}
+.sev-critical{color:#ff5555} .sev-high{color:#ff9955} .sev-medium{color:#ffdd55}
+.sev-low{color:#55aaff} .sev-info{color:var(--muted)}
+@media(max-width:640px){.wrap{padding:1rem}.grid{grid-template-columns:1fr}}
+</style>
+</head>
 <body>
-<h1>Sentriqon Dashboard</h1>
-<p>Read-only view. The API key stays in this tab; nothing is stored.</p>
-<label>API base <input id="base" value="http://127.0.0.1:8000"></label>
-<label>API key <input id="key" type="password" autocomplete="off"></label>
-<button id="load">Load</button>
-<p id="msg"></p>
-<section><h2>Health</h2><pre id="health">—</pre></section>
-<section><h2>Quota</h2><pre id="quota">—</pre></section>
-<section><h2>Rate limit</h2><pre id="rate">—</pre></section>
-<section><h2>Retention</h2><pre id="retention">—</pre></section>
-<section><h2>Billing</h2><pre id="billing">—</pre></section>
-<section><h2>Findings</h2>
-<label>Severity <select id="sev"><option value="">all</option><option>critical</option><option>high</option><option>medium</option><option>low</option><option>info</option></select></label>
-<table><thead><tr><th>Severity</th><th>Title</th><th>Location</th><th>Status</th></tr></thead>
-<tbody id="rows"><tr><td colspan="4">No data</td></tr></tbody></table></section>
+<canvas id="rain"></canvas>
+<div class="wrap">
+  <h1>SENTRIQON // DASHBOARD</h1>
+  <p class="sub">Read-only view. The API key stays in this tab; nothing is stored.</p>
+
+  <div class="card">
+    <div class="grid">
+      <div>
+        <label>API base <input id="base" value="http://127.0.0.1:8000"></label>
+        <label>API key <input id="key" type="password" autocomplete="off"></label>
+        <button id="load">Load</button>
+        <p id="msg"></p>
+      </div>
+      <div>
+        <h2>Health</h2><pre id="health">—</pre>
+      </div>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="card"><h2>Quota</h2><pre id="quota">—</pre></div>
+    <div class="card"><h2>Rate limit</h2><pre id="rate">—</pre></div>
+    <div class="card"><h2>Retention</h2><pre id="retention">—</pre></div>
+    <div class="card"><h2>Billing</h2><pre id="billing">—</pre></div>
+  </div>
+
+  <div class="card">
+    <h2>Findings</h2>
+    <label>Severity
+      <select id="sev">
+        <option value="">all</option>
+        <option>critical</option><option>high</option><option>medium</option>
+        <option>low</option><option>info</option>
+      </select>
+    </label>
+    <table>
+      <thead><tr><th>Severity</th><th>Title</th><th>Location</th><th>Status</th></tr></thead>
+      <tbody id="rows"><tr><td colspan="4">No data</td></tr></tbody>
+    </table>
+  </div>
+</div>
+
 <script>
 const $=id=>document.getElementById(id);
-async function jget(p){const r=await fetch($('base').value.replace(/\/$/,'')+p,{headers:{'X-API-Key':$('key').value}});if(!r.ok)throw new Error(r.status+' '+await r.text());return r.json();}
+const canvas=document.getElementById('rain');
+const ctx=canvas.getContext('2d');
+let cols,drops;
+function resize(){canvas.width=innerWidth;canvas.height=innerHeight;
+  cols=Math.floor(canvas.width/16);drops=Array(cols).fill(1);}
+resize();addEventListener('resize',resize);
+const chars='01';
+setInterval(()=>{ctx.fillStyle='rgba(5,10,5,.08)';ctx.fillRect(0,0,canvas.width,canvas.height);
+  ctx.fillStyle='#39ff14';ctx.font='14px monospace';
+  for(let i=0;i<drops.length;i++){const c=chars[Math.floor(Math.random()*chars.length)];
+    ctx.fillText(c,i*16,drops[i]*16);if(drops[i]*16>canvas.height&&Math.random()>.975)drops[i]=0;
+    drops[i]++;}},50);
+
+async function jget(p){const r=await fetch($('base').value.replace(/\/$/,'')+p,
+  {headers:{'X-API-Key':$('key').value}});
+  if(!r.ok)throw new Error(r.status+' '+await r.text());return r.json();}
 $('load').onclick=async()=>{$('msg').textContent='Loading…';$('msg').className='';
- try{$('health').textContent=JSON.stringify(await jget('/healthz'),null,2);
- $('quota').textContent=JSON.stringify(await jget('/api/v1/tenant/quota'),null,2);
- $('rate').textContent=JSON.stringify(await jget('/api/v1/tenant/rate-limit'),null,2);
- $('retention').textContent=JSON.stringify(await jget('/api/v1/tenant/retention'),null,2);
- $('billing').textContent=JSON.stringify(await jget('/api/v1/tenant/billing/invoices'),null,2);
- const sev=$('sev').value;const f=await jget('/api/v1/findings'+(sev?'?severity='+encodeURIComponent(sev):''));
- $('rows').innerHTML=f.length?f.map(x=>'<tr><td>'+x.severity+'</td><td>'+x.title.replace(/</g,'&lt;')+'</td><td>'+x.affected_location.replace(/</g,'&lt;')+'</td><td>'+x.status+'</td></tr>').join(''):'<tr><td colspan="4">No findings</td></tr>';
- $('msg').textContent='Loaded '+f.length+' finding(s).';$('msg').className='ok';
- }catch(e){$('msg').textContent='Error: '+e.message;$('msg').className='err';}};
-</script></body></html>
+  try{$('health').textContent=JSON.stringify(await jget('/healthz'),null,2);
+  $('quota').textContent=JSON.stringify(await jget('/api/v1/tenant/quota'),null,2);
+  $('rate').textContent=JSON.stringify(await jget('/api/v1/tenant/rate-limit'),null,2);
+  $('retention').textContent=JSON.stringify(await jget('/api/v1/tenant/retention'),null,2);
+  $('billing').textContent=JSON.stringify(await jget('/api/v1/tenant/billing/invoices'),null,2);
+  const sev=$('sev').value;const f=await jget('/api/v1/findings'+(sev?'?severity='+encodeURIComponent(sev):''));
+  $('rows').innerHTML=f.length?f.map(x=>'<tr><td class="sev-'+x.severity+'">'+x.severity+'</td><td>'+x.title.replace(/</g,'&lt;')+'</td><td>'+x.affected_location.replace(/</g,'&lt;')+'</td><td>'+x.status+'</td></tr>').join(''):'<tr><td colspan="4">No findings</td></tr>';
+  $('msg').textContent='Loaded '+f.length+' finding(s).';$('msg').className='ok';
+  }catch(e){$('msg').textContent='Error: '+e.message;$('msg').className='err';}};
+</script>
+</body>
+</html>
