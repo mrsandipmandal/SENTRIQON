@@ -164,6 +164,18 @@ sentriqon-mcp
 - `SENTRIQON_ACTOR` (ঐচ্ছিক) — অ্যাক্টর নাম, ডিফল্ট `mcp`।
 - `SENTRIQON_CORS_ALLOWED_ORIGINS` (ঐচ্ছিক) — কমা-বিচ্ছিন্ন origin তালিকা; খালি হলে শুধু localhost।
 
+## স্বয়ংক্রিয় সেটআপ (pip/uv ইনস্টলের পর)
+
+```bash
+uv tool install .
+sentriqon-setup --tenant Acme --slug acme --email admin@acme.test --name "Acme Admin"
+sentriqon-mcp
+```
+
+- `sentriqon-setup` ডাটাবেস তৈরি, migration, tenant bootstrap এবং `~/.config/sentriqon/.env` (mode 0600) লেখে।
+- পরে `sentriqon-mcp` সেই config ফাইল থেকে সেটিংস পড়ে; env হাতে পূরণ করতে হয় না।
+- ঐচ্ছিক: `--role`, `--db`, `--artifacts`, `--force`।
+
 উদাহরণ:
 
 ```bash

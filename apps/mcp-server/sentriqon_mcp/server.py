@@ -22,6 +22,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from . import __version__ as _VERSION
+
 # When installed as a package, sentriqon_api is already importable.
 # When run from a source checkout, add apps/api to sys.path.
 try:
@@ -39,7 +41,7 @@ from sentriqon_api.mcp.contracts import (  # noqa: E402
 
 PROTOCOL_VERSION = "2024-11-05"
 SERVER_NAME = "sentriqon"
-SERVER_VERSION = "0.0.1"
+SERVER_VERSION = _VERSION
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -308,9 +310,20 @@ def handle(request: dict[str, Any], tenant_id: str, actor: str) -> dict[str, Any
 
 
 def main() -> int:
+    import argparse
     import os
 
-    tenant_id = os.environ.get("SENTRIQON_TENANT_ID", "")
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("-v", "--version", action="store_true")
+    args, _ = parser.parse_known_args()
+    if args.version:
+        print(f"sentriqon-mcp {_VERSION}")
+        return 0
+
+    from sentriqon_api.config import load_settings
+
+    settings = load_settings()
+    tenant_id = settings.tenant_id or os.environ.get("SENTRIQON_TENANT_ID", "")
     actor = os.environ.get("SENTRIQON_ACTOR", "mcp")
     if not tenant_id:
         print("SENTRIQON_TENANT_ID is required", file=sys.stderr)

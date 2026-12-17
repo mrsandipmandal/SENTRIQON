@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
 
 
 @dataclass(frozen=True)
@@ -32,18 +34,51 @@ class Settings:
     #: Comma-separated list of allowed CORS origins for production. Empty
     #: means localhost origins only (development default).
     cors_allowed_origins: str = ""
+    #: Tenant id for the MCP server (from setup config). Empty means unset.
+    tenant_id: str = ""
+
+
+CONFIG_FILE = Path.home() / ".config" / "sentriqon" / ".env"
+
+
+@lru_cache(maxsize=1)
+def _read_config_file() -> dict[str, str]:
+    """Read key=value pairs from the setup-generated config file."""
+    values: dict[str, str] = {}
+    if not CONFIG_FILE.is_file():
+        return values
+    try:
+        for line in CONFIG_FILE.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            values[key.strip()] = value.strip()
+    except OSError:
+        return values
+    return values
+
+
+def _env(name: str, default: str = "") -> str:
+    """Prefer real env vars, then the setup config file, then default."""
+    value = os.getenv(name)
+    if value is not None and value != "":
+        return value
+    file_values = _read_config_file()
+    return file_values.get(name, default)
 
 
 def load_settings() -> Settings:
     return Settings(
-        database_url=os.getenv("SENTRIQON_DATABASE_URL", "sqlite:///./sentriqon.db"),
-        environment=os.getenv("SENTRIQON_ENVIRONMENT", "development"),
-        artifacts_dir=os.getenv("SENTRIQON_ARTIFACT_DIR", "./artifacts"),
-        max_artifact_bytes=int(os.getenv("SENTRIQON_MAX_ARTIFACT_BYTES", str(200 * 1024 * 1024))),
-        sandbox_binary_tools=os.getenv("SENTRIQON_SANDBOX_BINARY_TOOLS", "1")
+        database_url=_env("SENTRIQON_DATABASE_URL", "sqlite:///./sentriqon.db"),
+        environment=_env("SENTRIQON_ENVIRONMENT", "development"),
+        artifacts_dir=_env("SENTRIQON_ARTIFACT_DIR", "./artifacts"),
+        max_artifact_bytes=int(_env("SENTRIQON_MAX_ARTIFACT_BYTES", str(200 * 1024 * 1024))),
+        sandbox_binary_tools=_env("SENTRIQON_SANDBOX_BINARY_TOOLS", "1")
         not in {"0", "false", "False"},
-        tools_dir=os.getenv("SENTRIQON_TOOLS_DIR", ""),
-        notification_webhook_url=os.getenv("SENTRIQON_NOTIFICATION_WEBHOOK_URL", ""),
-        plugin_public_key_file=os.getenv("SENTRIQON_PLUGIN_PUBLIC_KEY", ""),
-        cors_allowed_origins=os.getenv("SENTRIQON_CORS_ALLOWED_ORIGINS", ""),
+        tools_dir=_env("SENTRIQON_TOOLS_DIR", ""),
+        notification_webhook_url=_env("SENTRIQON_NOTIFICATION_WEBHOOK_URL", ""),
+        plugin_public_key_file=_env("SENTRIQON_PLUGIN_PUBLIC_KEY", ""),
+        cors_allowed_origins=_env("SENTRIQON_CORS_ALLOWED_ORIGINS", ""),
+        tenant_id=_env("SENTRIQON_TENANT_ID", ""),
     )

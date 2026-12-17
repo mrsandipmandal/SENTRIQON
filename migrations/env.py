@@ -32,7 +32,11 @@ if config.config_file_name is not None:
 
 target_metadata = Base.metadata
 
-url = os.getenv("SENTRIQON_DATABASE_URL") or config.get_main_option("sqlalchemy.url")
+explicit = config.get_main_option("sentriqon.explicit_url") == "true"
+if explicit:
+    url = config.get_main_option("sqlalchemy.url")
+else:
+    url = os.getenv("SENTRIQON_DATABASE_URL") or config.get_main_option("sqlalchemy.url")
 if url:
     config.set_main_option("sqlalchemy.url", url)
 

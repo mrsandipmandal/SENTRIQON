@@ -63,6 +63,22 @@ uv run python scripts/bootstrap.py --tenant Acme --slug acme \
 uvx --from . sentriqon-mcp
 # or, after install:
 sentriqon-mcp
+
+# One-command setup after install (creates DB, migrates, bootstraps tenant,
+# writes ~/.config/sentriqon/.env with mode 0600):
+sentriqon-setup --tenant Acme --slug acme --email admin@acme.test --name "Acme Admin"
+# Optional: --role, --db, --artifacts, --force
+
+# Version check:
+sentriqon-mcp -v
+sentriqon-setup -v
+
+# Update package (after a new release):
+uv tool upgrade sentriqon
+# or: pipx upgrade sentriqon
+
+# Apply pending DB migrations after an update:
+sentriqon-update
 # Required env: SENTRIQON_TENANT_ID (tenant id). Optional: SENTRIQON_ACTOR
 # (default "mcp"), SENTRIQON_DATABASE_URL, SENTRIQON_ARTIFACT_DIR (same as API).
 # CORS: SENTRIQON_CORS_ALLOWED_ORIGINS (comma-separated). Empty = localhost only.

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sentriqon"
-version = "0.0.0"
+version = "0.1.0"
 description = "Sentriqon — Universal Security Intelligence & Testing Platform"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -30,12 +30,17 @@ dev = [
 
 [project.scripts]
 sentriqon-mcp = "sentriqon_mcp.server:main"
+sentriqon-setup = "sentriqon_mcp.setup:main"
+sentriqon-update = "sentriqon_mcp.update:main"
 
 [tool.uv]
 package = true
 
 [tool.hatch.build.targets.wheel]
 packages = ["apps/api/sentriqon_api", "apps/mcp-server/sentriqon_mcp"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"migrations" = "migrations"
 
 [tool.pytest.ini_options]
 pythonpath = ["apps/api"]

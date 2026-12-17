@@ -12,12 +12,34 @@ silently bootstrapping an unversioned schema.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
 
-MIGRATIONS_DIR = Path(__file__).resolve().parents[4] / "migrations"
+
+def _resolve_migrations_dir() -> Path:
+    env = os.getenv("SENTRIQON_MIGRATIONS_DIR")
+    if env:
+        return Path(env)
+    # Installed package: migrations shipped alongside the package.
+    try:
+        import sentriqon_api
+
+        candidate = Path(sentriqon_api.__file__).resolve().parent.parent / "migrations"
+        if candidate.is_dir():
+            return candidate
+    except Exception:  # noqa: BLE001, S110
+        pass
+    # Source checkout fallback.
+    repo = Path(__file__).resolve().parents[4] / "migrations"
+    if repo.is_dir():
+        return repo
+    return Path("migrations")
+
+
+MIGRATIONS_DIR = _resolve_migrations_dir()
 
 
 def alembic_config(database_url: str | None = None) -> Config:
@@ -26,6 +48,9 @@ def alembic_config(database_url: str | None = None) -> Config:
     config.set_main_option("script_location", str(MIGRATIONS_DIR))
     if database_url:
         config.set_main_option("sqlalchemy.url", database_url)
+        config.set_main_option("sentriqon.explicit_url", "true")
+    else:
+        config.set_main_option("sentriqon.explicit_url", "false")
     return config
 
 
