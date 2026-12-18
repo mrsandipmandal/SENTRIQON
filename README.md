@@ -1,57 +1,137 @@
 # Sentriqon
 
-**Universal Security Intelligence & Testing Platform**
+**Universal Security Intelligence & Testing Platform**  
 *One Platform. Every Attack Surface. Verified Security.*
 
-> **Status: Phases 1–10 implemented (bounded slices).** The enforcement core
-> and scanning pipeline are in place. Adapters that execute on this host are
-> `mock-lab`, `api-inventory`, the contract-driven `websocket` tester, the
-> offline static adapters (mobile, desktop, network inventory, supply-chain,
-> threat-intel on saved records, availability); `tls`, ZAP, Nuclei
-> and Schemathesis run live in the lab through the scoped proxy
-> (ADR-0020); Nmap refuses by design (raw sockets).
-> Trivy and Checkov have run live in the lab sandbox (ADR-0015, ADR-0017).
-> Nothing here scans the Internet: every network check is bound by the
-> approved scope, and network tools (ZAP, Nuclei, TLS, Nmap, Schemathesis)
-> refuse until a scoped-network sandbox decision exists (ADR-0014) — now superseded by ADR-0020 for lab use.
-> Do not use this to assess real systems yet.
+> **Status: Phases 1–10 implemented (bounded slices).**  
+> The enforcement core, scanning pipeline, finding lifecycle, reporting, MCP server, read-only dashboard, and tenant governance controls are implemented.  
+> Nothing here scans the Internet: every check is bound by verified target ownership, approved scope, engagement authorization, and execution-time worker revalidation. Production §26 gates (independent human pen-test, independent technical review, legal counsel review, remote object storage, and owner §26 sign-off) remain open — **do not assess external or production systems without explicit authorization and §26 completion.**
 
-## Read this first
+---
 
-The authoritative document is
-[`SENTRIQON_Master_Technical_Specification.md`](./SENTRIQON_Master_Technical_Specification.md)
-(also exported as `.docx`). Agent/contributor guidance is in
-[`AGENTS.md`](./AGENTS.md).
+## Table of Contents
 
-## Quick install (PyPI)
+- [What Sentriqon Is & Use Cases](#what-sentriqon-is--use-cases)
+- [Architecture & Safety Model](#architecture--safety-model)
+- [Features & Supported Tools (17 Adapters)](#features--supported-tools-17-adapters)
+- [Quick Setup (PyPI)](#quick-setup-pypi)
+- [How to Use](#how-to-use)
+  - [1. MCP Server (`sentriqon-mcp`)](#1-mcp-server-sentriqon-mcp)
+  - [2. REST API + Worker (Full Scan Workflow)](#2-rest-api--worker-full-scan-workflow)
+  - [3. Read-Only Dashboard](#3-read-only-dashboard)
+  - [4. Operational Scripts](#4-operational-scripts)
+- [Configuration (Environment Variables)](#configuration-environment-variables)
+- [RBAC Roles & REST API Surface](#rbac-roles--rest-api-surface)
+- [Local Development & Testing](#local-development--testing)
+- [Deployment, Operations & Documentation](#deployment-operations--documentation)
+- [License](#license)
 
-Requires Python ≥ 3.12 and [`uv`](https://docs.astral.sh/uv/) or [`pipx`](https://pipx.pypa.io/).
+---
+
+## What Sentriqon Is & Use Cases
+
+Sentriqon is a scope-enforced security testing control plane and worker platform built around a modular-monolith FastAPI API, an isolated worker process, a stdio MCP server, and a static read-only dashboard.
+
+### Primary Use Cases
+
+1. **Authorized Web & API Assessment (Lab / Staging)**  
+   Run controlled web, TLS, OpenAPI/GraphQL/Protobuf contract analysis, Schemathesis API testing, and RFC 6455 WebSocket workflow verification against explicitly verified targets through a scoped loopback proxy (`zap`, `nuclei`, `tls`, `api-inventory`, `schemathesis`, `websocket`, plus `mock-lab` for offline lab demos).
+2. **Contract-Driven Discovery (No Blind Probing)**  
+   Ingest customer-supplied OpenAPI JSON specs, GraphQL SDL schemas, `.proto` definitions, and documented WebSocket message workflows (`POST /api/v1/inventory`, `POST /api/v1/ws-contracts`) to build an auditable asset inventory and test plan without brute-force path guessing.
+3. **Offline Static Artifact & Supply-Chain Analysis**  
+   Analyze uploaded artifacts locally inside a bubblewrap (`bwrap`) + `systemd-run` sandbox without outbound network access:
+   - **Mobile**: Android APK and iOS IPA (`mobile-static`)
+   - **Desktop**: Windows PE/MSI/MSIX and macOS Mach-O/app bundles (`desktop-static`)
+   - **Supply Chain / IaC / SAST**: source archives, SBOMs, container layer tarballs, Dockerfiles, Kubernetes manifests, CI workflows (`supply-chain-static`, `trivy`, `checkov`, `semgrep`)
+   - **Network & Availability**: declared CIDR/host/port inventory validation (`network-inventory`) and bounded availability load-plan validation (`availability`)
+4. **Saved-Record Threat Context & Draft Remediation**  
+   Correlate stored findings against saved CVE, KEV, EPSS, and OSV records (`threat-intel-static`, `/api/v1/threat-lookup`, `/api/v1/finding-drafts`) to produce non-authoritative remediation drafts with no live external AI calls or live feed fetches.
+5. **Auditable Vulnerability Lifecycle & Compliance Reporting**  
+   Manage findings through strict state transitions (`new` → `triaged` → `validated` → `remediation_proposed` → `fix_in_progress` → `retest_pending` → `resolved`), two-step remediation approvals (`security_lead` then `tenant_admin`), retest-gated closure, redacted/hashed evidence, tamper-evident audit trails, and `json`, `html`, `sarif`, `csv`, and `pdf` reports.
+6. **AI / IDE Integration via MCP (`sentriqon-mcp`)**  
+   Expose narrow, ID-only MCP tools to Claude Desktop, Cursor, or other stdio MCP clients while enforcing the exact same tenant isolation, scan gate, and audit log as the REST API.
+7. **Multi-Tenant Governance**  
+   Enforce PostgreSQL Row-Level Security (RLS), salted PBKDF2 API keys with rotation/revocation, monthly scan quotas, per-minute rate limits, evidence retention policies (365-day default), and ledger-only invoicing records.
+
+---
+
+## Architecture & Safety Model
+
+Four core invariants are enforced in code, not prose:
+
+1. **The Start Gate (`services/scans.py::start_scan`)**  
+   `POST /api/v1/scans` (and `sentriqon_scan_start`) creates a scan only when the plan is approved, target ownership is verified, the scope is active/unexpired and matches the target, the approval matches and is unexpired, an engagement authorization is active, and the tenant's monthly scan quota allows it. Cross-tenant reads return `404` so resource existence never leaks.
+2. **Execution-Time Revalidation (`scanning/worker.py::_revalidate`)**  
+   Nothing in the API or MCP process executes a scanner. Scans run only in `scripts/run_worker.py` (one scan at a time via `.worker.lock`), which re-validates every authorization, scope, approval, and `auth_profile` (`env://` / `vault://` secret ref) immediately before execution. If anything lapsed in the queue, the scan is marked `cancelled` (`scan.refused`) with no adapter run.
+3. **Egress Allowlist & Sandbox (`scanning/egress.py`, `scanning/sandbox.py`, `scanning/proxy.py`)**  
+   - `EgressGuard` restricts network activity to approved hosts, URL prefixes, ports, and schemes (`http`, `https`, `ws`, `wss`), resolves DNS immediately before use, and blocks loopback, link-local, multicast, reserved, and cloud metadata addresses (`169.254.169.254`, `fd00:ec2::254`, `metadata.google.internal`). Private ranges require `allow_private` on a `lab`/`local` scope.
+   - File-based binary tools (`trivy`, `checkov`, `semgrep`) execute under `bwrap` + `systemd-run` (1 GiB RAM cap, 500 MiB `/work` cap, 300s timeout; refuses by default if `bwrap` or `systemd-run` is missing unless `SENTRIQON_SANDBOX_BINARY_TOOLS=0` is explicitly set for dev).
+   - Network tools route exclusively through the one-shot scoped loopback proxy (`scanning/proxy.py`) with pinned DNS. Raw-socket tools (`nmap`) refuse by design (`NetworkToolBlocked`).
+4. **Contracts, Not Probing; Evidence Before Claims**  
+   API and WebSocket adapters operate only on customer-supplied contracts. Findings require evidence, tool provenance, and confidence; evidence is redacted and SHA-256 hashed before storage. Adapters build fixed `argv` lists with `shell=False`.
+
+---
+
+## Features & Supported Tools (17 Adapters)
+
+All 17 adapters are registered in [`apps/api/sentriqon_api/scanning/registry.py`](./apps/api/sentriqon_api/scanning/registry.py). When an external CLI binary is missing from `PATH` / `SENTRIQON_TOOLS_DIR`, `GET /api/v1/plugins` reports `available=false` and the worker records a failed `ToolRun` cleanly without crashing.
+
+| Surface | `plugin_id` | Tool / Adapter | Asset Types | Capabilities & Execution Mode |
+|---|---|---|---|---|
+| **Lab** | `mock-lab` | Sentriqon Lab Adapter | `web`, `api` | Deterministic fixed findings, zero network I/O (lab-only; never a production default) |
+| **Web** | `zap` | OWASP ZAP | `web`, `api` | `passive_scan`, `bounded_active_scan`, `authenticated_scan` (external binary via scoped proxy) |
+| **Web** | `nuclei` | ProjectDiscovery Nuclei | `web`, `api` | `passive_scan`, `bounded_active_scan` (external binary via scoped proxy) |
+| **Web / TLS** | `tls` | testssl.sh | `web`, `api`, `network` | `tls_configuration` (external binary via scoped proxy) |
+| **API** | `api-inventory` | Sentriqon API Inventory | `api`, `web` | `api_inventory`, `schema_review` (in-process OpenAPI JSON, GraphQL SDL, `.proto`) |
+| **API** | `schemathesis` | Schemathesis | `api`, `web` | `api_schema_testing`, `bounded_active_scan` (external binary via scoped proxy) |
+| **WebSocket** | `websocket` | Sentriqon WebSocket Tester | `web`, `api` | `websocket_handshake`, `websocket_message_contract` (RFC 6455 against documented workflow) |
+| **Mobile** | `mobile-static` | Sentriqon Mobile Static | `android`, `ios` | `android_manifest`, `android_component_exposure`, `ios_info_plist`, `ios_ats`, `macho_header` (offline) |
+| **Desktop** | `desktop-static` | Sentriqon Desktop Static | `windows`, `macos` | `pe_header`, `pe_hardening`, `pe_authenticode_presence`, `pe_imports`, `pe_dotnet`, `msi_summary`, `appx_manifest`, `macho_header`, `macos_app_bundle` (offline) |
+| **Network** | `network-inventory` | Sentriqon Network Inventory | `network` | `declared_host_inventory`, `declared_cidr_validation`, `declared_port_exposure` (offline) |
+| **Network** | `nmap` | Nmap | `network` | `port_scan`, `service_version` (parser/argv implemented; `execute()` refuses `NetworkToolBlocked` for raw sockets) |
+| **Availability** | `availability` | Controlled Availability | `web`, `api`, `availability` | `load_budget_validation`, `ramp_plan`, `bounded_run`, `auto_stop`, `k6_summary_parse` |
+| **Supply Chain** | `supply-chain-static` | Sentriqon Supply-Chain Static | `source`, `cloud` | `source_archive_inventory`, `secret_pattern_scan`, `dangerous_pattern_scan`, `ci_workflow_permissions`, `dockerfile_review`, `sbom_inventory`, `container_image_config`, `iac_template_review` (offline) |
+| **Supply Chain** | `trivy` | Trivy | `source`, `cloud` | `vulnerability_scan`, `secret_scan`, `config_scan`, `sbom_generation` (sandboxed binary) |
+| **IaC** | `checkov` | Checkov | `cloud`, `source` | `iac_policy_scan`, `kubernetes_manifest_scan`, `dockerfile_scan` (sandboxed binary) |
+| **SAST** | `semgrep` | Semgrep | `source` | `sast_pattern_scan` (sandboxed binary) |
+| **Intelligence** | `threat-intel-static` | Sentriqon Threat Context | `source`, `cloud`, `web`, `api` | `saved_threat_lookup`, `cve_context_match`, `kev_context_match`, `epss_context_signal`, `osv_context_match`, `finding_drafts` (offline saved records) |
+
+> **Pinned external tools:** Set `SENTRIQON_TOOLS_DIR=~/.local/sentriqon-tools` (or install binaries onto `PATH`) so `health()` and `GET /api/v1/plugins` detect pinned binaries (`<tools_dir>/<tool>/<version>/`).
+
+---
+
+## Quick Setup (PyPI)
+
+Requires **Python ≥ 3.12** and [`uv`](https://docs.astral.sh/uv/) or [`pipx`](https://pipx.pypa.io/).
 
 ```bash
-# 1. Install the published package
+# 1. Install the published package from PyPI
 uv tool install sentriqon
 # or: pipx install sentriqon
 
-# 2. One-command setup (creates DB, runs migrations, bootstraps tenant,
-#    prints the API key once, and writes ~/.config/sentriqon/.env with mode 0600)
+# 2. One-command setup:
+#    - Creates SQLite DB (~/.local/share/sentriqon/sentriqon.db) & artifacts dir (mode 0700)
+#    - Runs Alembic migrations
+#    - Bootstraps a tenant + credential (prints the API key once)
+#    - Writes ~/.config/sentriqon/.env (mode 0600) so sentriqon-mcp needs no manual env vars
 sentriqon-setup --tenant Acme --slug acme --email admin@acme.test --name "Acme Admin"
-# Optional: --role, --db, --artifacts, --force
+# Optional flags: --role (tenant_admin|security_lead|security_analyst|auditor), --db, --artifacts, --force
 
-# 3. Start the stdio MCP server (reads ~/.config/sentriqon/.env automatically)
+# 3. Start the stdio MCP server
 sentriqon-mcp
 
 # Check installed version
 sentriqon-mcp -v
 sentriqon-setup -v
 
-# Upgrade to a new release and apply pending DB migrations
+# Upgrade to a newer PyPI release and apply pending DB migrations
 uv tool upgrade sentriqon   # or: pipx upgrade sentriqon
 sentriqon-update
 ```
 
-### MCP client config
+### MCP Client Config (Claude Desktop / Cursor)
 
-After running `sentriqon-setup`, register the stdio server in Claude Desktop or Cursor (no extra `env` needed because `~/.config/sentriqon/.env` is loaded automatically):
+After running `sentriqon-setup`, register `sentriqon-mcp` in your MCP client config (no `env` block is needed unless overriding `~/.config/sentriqon/.env`):
 
 ```json
 {
@@ -63,138 +143,168 @@ After running `sentriqon-setup`, register the stdio server in Claude Desktop or 
 }
 ```
 
-## What exists
+---
 
-| Area | State |
+## How to Use
+
+### 1. MCP Server (`sentriqon-mcp`)
+
+The stdio JSON-RPC 2.0 server (`apps/mcp-server/sentriqon_mcp/server.py`) uses `SENTRIQON_TENANT_ID` (from `~/.config/sentriqon/.env` or environment) and `SENTRIQON_ACTOR` (default `mcp`). All arguments accept IDs/enums only (`additionalProperties: false` — no shell commands, URLs, or secrets).
+
+| Tool | Purpose | Required Arguments |
+|---|---|---|
+| `sentriqon_scan_start` | Start an already-approved scan through the enforcement gate | `plan_id`, `approval_id`, `idempotency_key` |
+| `sentriqon_threat_lookup` | Match a finding against saved threat/SBOM artifacts | `finding_id` *(optional: `threat_artifact_id`, `sbom_artifact_id`, `artifact_id`)* |
+| `sentriqon_remediation_generate` | Draft non-authoritative remediation notes (never deploys) | `finding_id` *(optional: `threat_artifact_id`, `sbom_artifact_id`, `artifact_id`)* |
+| `sentriqon_retest_create` | Create a retest record for a `fix_in_progress` finding | `finding_id`, `build_ref` |
+| `sentriqon_report_generate` | Generate a `json`, `html`, `sarif`, `csv`, or `pdf` report for a scan | `scan_id` *(optional: `format`, default `json`)* |
+| `sentriqon_quota_status` | Read-only monthly scan quota usage for the tenant | *(none)* |
+| `sentriqon_billing_summary` | Read-only ledger-only invoice summary for the tenant | *(none)* |
+
+From a source checkout without installing globally, you can also run:
+```bash
+uvx --from . sentriqon-mcp
+# or: SENTRIQON_TENANT_ID=ten_xxx uv run python apps/mcp-server/server.py
+```
+
+---
+
+### 2. REST API + Worker (Full Scan Workflow)
+
+To run the full HTTP control plane and scan worker from a repo checkout:
+
+1. **Install dependencies and bootstrap a tenant:**
+   ```bash
+   uv sync
+   uv run python scripts/bootstrap.py --tenant Acme --slug acme \
+     --email admin@acme.test --name "Acme Admin" --role security_lead
+   # Save the printed API key (sq_...) — it is shown once.
+   ```
+2. **Start the API server** (remember `--app-dir apps/api` because `sentriqon_api` is loaded from `apps/api`):
+   ```bash
+   uv run uvicorn --app-dir apps/api sentriqon_api.main:app --reload
+   ```
+3. **Authorize, plan, and queue a scan via HTTP (`X-API-Key: sq_...`):**
+   - `POST /api/v1/targets` → register target (`web`, `api`, `android`, `ios`, `windows`, `macos`, `network`, `source`, `cloud`, `availability`, etc.)
+   - `POST /api/v1/targets/{id}/verify` → verify ownership with the returned `verification_token`
+   - `POST /api/v1/scopes` → define allowed hosts, URL prefixes, ports, environment, categories, and rate caps
+   - `POST /api/v1/authorizations` → attach written engagement authorization (`evidence_ref`, `expires_at`)
+   - *(Optional)* `POST /api/v1/inventory`, `POST /api/v1/ws-contracts`, `POST /api/v1/artifacts`, `POST /api/v1/auth-profiles` (secret refs like `env://...` or `vault://...` only)
+   - `POST /api/v1/scan-plans` → propose a scan plan (`profile`, `environment`, `adapter_ids`, `auth_profile_id`)
+   - `POST /api/v1/scan-plans/{id}/approve` → approve plan (`security_lead`)
+   - `POST /api/v1/scans` → pass `{plan_id, approval_id, idempotency_key}` through the gate to queue the scan
+4. **Execute queued scans in the worker process:**
+   ```bash
+   uv run python scripts/run_worker.py --once
+   # or target a single queued scan:
+   uv run python scripts/run_worker.py --tenant-id ten_x --scan-id scn_y
+   ```
+5. **Triage findings, retest, and generate reports:**
+   - `GET /api/v1/findings` and `GET /api/v1/findings/{id}` (includes redacted evidence)
+   - `POST /api/v1/findings/{id}/transition` (`new` → `triaged` → `validated` → `remediation_proposed` → `fix_in_progress`)
+   - `POST /api/v1/findings/{id}/remediations` + two-step approval (`POST .../approve` by `security_lead` then `tenant_admin`)
+   - `POST /api/v1/findings/{id}/retests` → run a new gated scan → `POST /api/v1/findings/{id}/retests/decide` (manual move to `resolved` is refused without a passed/waived retest)
+   - `POST /api/v1/reports` (`json`, `html`, `sarif`, `csv`, `pdf`) → `GET /api/v1/reports/{id}`
+
+---
+
+### 3. Read-Only Dashboard
+
+The static dashboard in [`apps/dashboard/`](./apps/dashboard/README.md) runs on port `8001` (avoiding conflict with the API on `8000`) and displays health/version, monthly quota, per-minute rate limits, evidence retention, billing invoices, and filterable findings. The API key stays in browser tab memory only (`never` persisted to `localStorage`).
+
+```bash
+python3 -m http.server 8001 --directory apps/dashboard
+```
+
+Open `http://127.0.0.1:8001` in your browser and enter your API base (`http://127.0.0.1:8000`) and `X-API-Key`. Localhost/127.0.0.1 origins are allowed by default; for other origins set `SENTRIQON_CORS_ALLOWED_ORIGINS`.
+
+---
+
+### 4. Operational Scripts
+
+| Script | Purpose |
 |---|---|
-| Specification | ✅ v1.0 proposed baseline |
-| Repo skeleton (§21) | ✅ |
-| CI: lint, typecheck, tests, secret scan | ✅ |
-| ADRs | ✅ 0001–0017 |
-| Threat model | 🟡 Initial STRIDE/abuse cases |
-| Data model (Phases 1–10 tables) | ✅ |
-| API-key auth + RBAC | ✅ (OIDC deferred, ADR-0003) |
-| Targets, scopes, authorizations | ✅ |
-| Plans, approvals, scan-start gate | ✅ |
-| Audit trail | ✅ |
-| Worker process + adapter contract | ✅ (separate process, ADR-0004) |
-| Egress guard (scope, SSRF, metadata, ws/wss) | ✅ in-process (proxy/firewall still required) |
-| Lab adapter, findings, redacted evidence, JSON/HTML reports | ✅ |
-| Offline static adapters (mobile, desktop, network, supply-chain, threat-intel, availability) | ✅ |
-| Finding lifecycle, retest, SARIF/CSV reports (Phase 9) | ✅ |
-| Per-tenant scan quota, credential rotation (Phase 10) | ✅ |
-| Trivy / Checkov sandbox (bwrap, ADR-0014) | ✅ live lab runs done (ADR-0015, ADR-0017) |
-| ZAP / Nuclei / testssl.sh adapters | 🟡 live in lab via scoped proxy (ADR-0020); scope-bound |
-| API inventory (OpenAPI JSON, GraphQL SDL, protobuf) | ✅ |
-| Schemathesis adapter | 🟡 live lab run done (ADR-0024); scope-bound |
-| WebSocket contract tester (RFC 6455) | ✅ against lab fixture server |
-| Auth profiles (secret-manager references) | ✅ gate + `env://`/`vault://` resolver (ADR-0021) |
-| MCP transport, dashboard | ✅ stdio MCP server + read-only dashboard (ADR-0018, ADR-0022) |
-| Worker sandbox | ✅ bubblewrap for file tools (ADR-0014); network tools via host proxy + sandbox (ADR-0020) |
+| `scripts/bootstrap.py` | Create initial tenant, user, and API key (prints key once) |
+| `scripts/run_worker.py` | Execute queued scans (`--once`, or `--tenant-id` + `--scan-id`) |
+| `scripts/local_agent.py` | Local Agent launcher (`--once` / `--serve`) binding loopback for local targets (ADR-0020) |
+| `scripts/plugin_signing.py` | Ed25519 `keygen` / `sign` / `verify` for operator-signed plugin manifests (ADR-0028) |
+| `scripts/generate_sbom.py` | Generate CycloneDX 1.5 SBOM (`--output sbom.cdx.json`) from installed metadata |
+| `scripts/restore_drill.py` | PostgreSQL `pg_dump` / `pg_restore` + artifact SHA-256 verification drill (ADR-0021–0023) |
+| `scripts/run_retention.py` | Purge expired artifact bytes based on `evidence_retention_days` while keeping scan/finding records |
+| `scripts/run_billing.py` | Generate idempotent monthly ledger-only invoices (`--tenant-id`, `--period`) |
 
-Phase 10 exit work: SSO/OIDC, SAML, MFA dropped by owner decision
-(no IdP, ADR-0020); billing provider and pen-test still open (ADR-0022).
-PostgreSQL restore drills are recorded (ADR-0022, ADR-0023), and
-PostgreSQL row-level security is proven against a real PostgreSQL instance
-including API isolation (ADR-0026). Production readiness preparation is in
-`docs/operations/production-readiness.md` and ADR-0025/ADR-0026; §26
-approval is not claimed.
+---
 
-## Safety model
+## Configuration (Environment Variables)
 
-Four rules are enforced in code, not in prose:
+Settings are read from environment variables first, then `~/.config/sentriqon/.env`, then defaults (see [`apps/api/sentriqon_api/config.py`](./apps/api/sentriqon_api/config.py)):
 
-1. **The gate.** `POST /api/v1/scans` creates a scan only when the plan is
-   approved, the target ownership is verified, the scope is active/unexpired and
-   belongs to the target, the approval matches and is unexpired, and an
-   engagement authorization is active. Otherwise a problem-details error is
-   returned and no scan row exists.
-2. **Revalidation at execution.** The worker re-checks all of the above before
-   running anything, plus the auth-profile requirement. Approval and
-   authorization can lapse while a scan waits in the queue; the worker then marks
-   the scan `cancelled` (`scan.refused`) instead of executing it.
-3. **Egress allowlist.** `EgressGuard` restricts workers to the approved hosts,
-   URL prefixes, ports and schemes (`http`, `https`, `ws`, `wss`), resolves DNS
-   immediately before use and checks every resolved address. Loopback,
-   link-local, multicast, reserved and metadata addresses (including
-   `169.254.169.254`, `fd00:ec2::254`, `metadata.google.internal`) are always
-   blocked. Private ranges require `allow_private` on a `lab`/`local` scope.
-4. **Contracts, not probing.** API and WebSocket coverage comes from documents
-   the customer supplies (`POST /api/v1/inventory`, `POST /api/v1/ws-contracts`).
-   Inventory findings only assert what the contract states, and the WebSocket
-   adapter refuses to run without a documented message workflow (§5.3).
+| Variable | Default | Description |
+|---|---|---|
+| `SENTRIQON_DATABASE_URL` | `sqlite:///./sentriqon.db` | SQLAlchemy URL (`postgresql+psycopg://...` for production PostgreSQL) |
+| `SENTRIQON_ENVIRONMENT` | `development` | Runtime environment (`development`, `local`, `staging`, `production`) |
+| `SENTRIQON_ARTIFACT_DIR` | `./artifacts` | Directory for tenant-scoped uploaded artifacts & reports |
+| `SENTRIQON_MAX_ARTIFACT_BYTES` | `209715200` (200 MiB) | Maximum artifact upload size |
+| `SENTRIQON_SANDBOX_BINARY_TOOLS` | `1` | Enforce `bwrap` + `systemd-run` sandbox on binary tools (`0` allows unsandboxed dev fallback) |
+| `SENTRIQON_TOOLS_DIR` | `""` | Optional folder containing pinned tool binaries (`<tool>/<version>/`) |
+| `SENTRIQON_NOTIFICATION_WEBHOOK_URL` | `""` | Opt-in webhook URL for finding assignment notifications (IDs/timestamps/actor only) |
+| `SENTRIQON_PLUGIN_PUBLIC_KEY` | `""` | Path to operator Ed25519 PEM public key for plugin manifest signature verification |
+| `SENTRIQON_CORS_ALLOWED_ORIGINS` | `""` | Comma-separated allowed CORS origins; empty allows localhost/127.0.0.1 only |
+| `SENTRIQON_TENANT_ID` | `""` | Tenant ID used by `sentriqon-mcp` (written automatically by `sentriqon-setup`) |
+| `SENTRIQON_ACTOR` | `mcp` | Actor name recorded in audit logs for `sentriqon-mcp` tool calls |
 
-Nothing in the API process executes a scanner. Adapters run only in
-`scripts/run_worker.py`, receive an immutable `JobSpec` built from the approved
-scope plus the approved inventory, and are invoked with an argv list
-(`shell=False`).
+---
 
-## Local development
+## RBAC Roles & REST API Surface
 
-Requires Python ≥ 3.12 and [`uv`](https://docs.astral.sh/uv/).
+### Roles
+
+`tenant_admin` · `security_lead` · `security_analyst` · `auditor`
+
+### Endpoints
+
+All `/api/v1/*` routes require `X-API-Key`.
+
+| Group | Endpoints |
+|---|---|
+| **Operations** | `GET /healthz` · `GET /readyz` · `GET /metrics` |
+| **Targets, Scopes & AuthZ** | `POST /api/v1/targets` · `GET /api/v1/targets` · `POST /api/v1/targets/{id}/verify` · `POST /api/v1/scopes` · `POST /api/v1/authorizations` |
+| **Contracts, Artifacts & Auth** | `POST /api/v1/inventory` · `POST /api/v1/ws-contracts` · `GET /api/v1/targets/{id}/assets` · `POST /api/v1/artifacts` · `GET /api/v1/artifacts` · `GET /api/v1/artifacts/{id}` · `POST /api/v1/auth-profiles` |
+| **Plans & Scans** | `POST /api/v1/scan-plans` · `POST /api/v1/scan-plans/{id}/approve` · `POST /api/v1/scans` · `GET /api/v1/scans/{id}` · `POST /api/v1/scans/{id}/cancel` |
+| **Findings & Lifecycle** | `GET /api/v1/findings` · `GET /api/v1/findings/{id}` · `POST /api/v1/findings/{id}/transition` · `POST /api/v1/findings/{id}/assign` · `POST /api/v1/findings/{id}/remediations` · `POST /api/v1/findings/{id}/remediations/{rem_id}/approve` · `POST /api/v1/findings/{id}/retests` · `POST /api/v1/findings/{id}/retests/decide` |
+| **Reports & Audit** | `POST /api/v1/reports` · `GET /api/v1/reports/{id}` · `GET /api/v1/audit-events` |
+| **Plugins & Threat Context** | `GET /api/v1/plugins` · `POST /api/v1/threat-lookup` · `POST /api/v1/finding-drafts` |
+| **Tenant Governance & Billing** | `GET/PUT /api/v1/tenant/quota` · `GET/PUT /api/v1/tenant/rate-limit` · `GET/PUT /api/v1/tenant/retention` · `POST /api/v1/credentials/{id}/rotate` · `POST /api/v1/credentials/{id}/revoke` · `PUT /api/v1/tenant/billing/pricing` · `POST/GET /api/v1/tenant/billing/invoices` · `GET /api/v1/tenant/billing/invoices/{id}/document` · `POST .../issue` · `POST .../payments` |
+
+---
+
+## Local Development & Testing
 
 ```bash
 uv sync
-uv run pytest
-uv run ruff check . && uv run ruff format --check .
-uv run mypy apps/api/sentriqon_api
-
-# bootstrap a tenant and print an API key once
-uv run python scripts/bootstrap.py --tenant Acme --slug acme \
-  --email admin@acme.test --name "Acme Admin" --role security_lead
-
-# start the API (module is not installed; --app-dir is required)
-uv run uvicorn --app-dir apps/api sentriqon_api.main:app --reload
-
-# execute queued scans in a separate process
-uv run python scripts/run_worker.py --once
-uv run python scripts/run_worker.py --tenant-id ten_x --scan-id scn_y
+uv run pytest                             # unit, contract, and integration suites (lab fixtures only)
+uv run ruff check .                       # lint
+uv run ruff format --check .              # formatting
+uv run mypy apps/api/sentriqon_api        # strict type checking
 ```
 
-Storage defaults to SQLite at `./sentriqon.db`; set
-`SENTRIQON_DATABASE_URL=postgresql+psycopg://…` for PostgreSQL.
-Schema is built by Alembic migrations only (`migrations/`;
-ADR-0021); `main.py`, the worker and bootstrap run
-`alembic upgrade head` at startup.
+- Schema is managed exclusively via Alembic migrations (`migrations/`, ADR-0021); `main.py`, `run_worker.py`, `bootstrap.py`, `local_agent.py`, `sentriqon-setup`, and `sentriqon-update` all run `alembic upgrade head`.
+- To also execute the 3 PostgreSQL RLS & concurrency tests, set `SENTRIQON_TEST_POSTGRES_URL` to a running PostgreSQL 18 test instance before running `uv run pytest`.
+- Tests use lab fixtures only and never contact external third-party targets.
 
-## API surface
+---
 
-```
-POST /api/v1/targets                      register target
-POST /api/v1/targets/{id}/verify          complete ownership challenge
-GET  /api/v1/targets/{id}/assets          inventory operations for a target
-POST /api/v1/scopes                       create scope (tenant_admin/security_lead)
-POST /api/v1/authorizations               attach engagement authorization
-POST /api/v1/inventory                    ingest OpenAPI JSON / GraphQL SDL / .proto
-POST /api/v1/ws-contracts                 store a documented WebSocket workflow
-POST /api/v1/auth-profiles                register a secret reference (never plaintext)
-POST /api/v1/scan-plans                   propose a plan (+ adapter_ids, auth_profile_id)
-POST /api/v1/scan-plans/{id}/approve      approve (security_lead only)
-POST /api/v1/scans                        start approved scan (the gate)
-GET  /api/v1/scans/{id}                   status
-POST /api/v1/scans/{id}/cancel            cancel
-GET  /api/v1/findings?scan_id=&severity=  list normalised findings
-GET  /api/v1/findings/{id}                finding + redacted evidence
-POST /api/v1/reports                      generate json/html report
-GET  /api/v1/reports/{id}                 fetch report (includes coverage.test_plan)
-GET  /api/v1/adapters                     adapter ids known to this build
-GET  /api/v1/plugins                      adapter health, version and capabilities
-GET  /api/v1/audit-events                 audit history (auditor/admin)
-```
+## Deployment, Operations & Documentation
 
-All endpoints require `X-API-Key`. Roles come from spec §3.1.
+- **Master Specification:** [`SENTRIQON_Master_Technical_Specification.md`](./SENTRIQON_Master_Technical_Specification.md) (exported as `.docx`)
+- **Contributor / Agent Guide:** [`AGENTS.md`](./AGENTS.md)
+- **Bengali Starter Guide:** [`docs/operations/starter-guide-bn.md`](./docs/operations/starter-guide-bn.md)
+- **Operations & Readiness:** [`docs/operations/deployment.md`](./docs/operations/deployment.md) · [`docs/operations/monitoring.md`](./docs/operations/monitoring.md) · [`docs/operations/runbooks.md`](./docs/operations/runbooks.md) · [`docs/operations/runtime-prerequisites.md`](./docs/operations/runtime-prerequisites.md) · [`docs/operations/production-readiness.md`](./docs/operations/production-readiness.md)
+- **Deployment Templates (`deploy/`):** `docker/`, `compose/`, `helm/`, `systemd/`, `terraform/`
+- **Security Policy:** [`SECURITY.md`](./SECURITY.md)
 
-## Testing
-
-`uv run pytest` covers unit (keys, gate, egress, redaction, adapter argv and
-parsers, scope rules, OpenAPI/GraphQL/proto inventory, WebSocket contract and
-live handshake against a loopback fixture server), contract (MCP schemas) and
-integration (HTTP flow, roles, tenant isolation, worker → findings → report,
-revalidation refusal, inventory ingest → API scan → test plan). Tests use lab
-fixtures only; none contact a third-party target.
+---
 
 ## License
 
-Sentriqon is licensed under the GNU Affero General Public License
-v3.0 (AGPLv3). The full text is in [`LICENSE`](./LICENSE) (official
-GNU AGPLv3 text; see ADR-0020 and ADR-0025).
+Sentriqon is licensed under the **GNU Affero General Public License v3.0 (AGPLv3)**. See [`LICENSE`](./LICENSE) for the full text (ADR-0020, ADR-0025).
