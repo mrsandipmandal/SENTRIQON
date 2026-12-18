@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import sys
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -33,10 +34,14 @@ except ModuleNotFoundError:
 
 from sentriqon_api.mcp.contracts import (  # noqa: E402
     QuotaStatusOutput,
+    RemediationGenerateInput,
+    RemediationGenerateOutput,
     ReportGenerateInput,
     RetestCreateInput,
     ScanStartInput,
     ThreatLookupInput,
+    ThreatLookupOutput,
+    ThreatMatchOutput,
 )
 
 PROTOCOL_VERSION = "2024-11-05"
@@ -199,23 +204,28 @@ def _call_tool(name: str, arguments: dict[str, Any], tenant_id: str, actor: str)
                 sbom_artifact_id=inp.sbom_artifact_id,
                 artifact_id=inp.artifact_id,
             )
-            return {
-                "finding_id": inp.finding_id,
-                "matches": [threats_service.match_view(m).model_dump() for m in matches],
-            }
+            return ThreatLookupOutput(
+                finding_id=inp.finding_id,
+                matches=[
+                    ThreatMatchOutput.model_validate(threats_service.match_view(m)) for m in matches
+                ],
+                note=threats_service.NOTE,
+            ).model_dump()
         if name == "sentriqon_remediation_generate":
             from sentriqon_api.services import threats as threats_service
 
-            inp = ThreatLookupInput.model_validate(arguments)
+            rem_inp = RemediationGenerateInput.model_validate(arguments)
             draft = threats_service.draft_for(
                 session,
                 tenant_id=tid,
-                finding_id=inp.finding_id,
-                threat_artifact_id=inp.threat_artifact_id,
-                sbom_artifact_id=inp.sbom_artifact_id,
-                artifact_id=inp.artifact_id,
+                finding_id=rem_inp.finding_id,
+                threat_artifact_id=rem_inp.threat_artifact_id,
+                sbom_artifact_id=rem_inp.sbom_artifact_id,
+                artifact_id=rem_inp.artifact_id,
             )
-            return draft.model_dump()
+            return RemediationGenerateOutput.model_validate(
+                {**asdict(draft), "note": threats_service.NOTE}
+            ).model_dump()
         if name == "sentriqon_retest_create":
             from sentriqon_api.services import findings as findings_service
 

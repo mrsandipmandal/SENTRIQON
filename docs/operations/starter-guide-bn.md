@@ -164,17 +164,31 @@ sentriqon-mcp
 - `SENTRIQON_ACTOR` (ঐচ্ছিক) — অ্যাক্টর নাম, ডিফল্ট `mcp`।
 - `SENTRIQON_CORS_ALLOWED_ORIGINS` (ঐচ্ছিক) — কমা-বিচ্ছিন্ন origin তালিকা; খালি হলে শুধু localhost।
 
-## স্বয়ংক্রিয় সেটআপ (pip/uv ইনস্টলের পর)
+## PyPI থেকে ইনস্টল, সেটআপ ও আপগ্রেড
+
+Python ≥ 3.12 এবং `uv` বা `pipx` থাকতে হবে:
 
 ```bash
-uv tool install .
-sentriqon-setup --tenant Acme --slug acme --email admin@acme.test --name "Acme Admin"
-sentriqon-mcp
-```
+# ১. PyPI থেকে ইনস্টল (লোকাল চেকআউট থেকে হলে: uv tool install .)
+uv tool install sentriqon
+# অথবা: pipx install sentriqon
 
-- `sentriqon-setup` ডাটাবেস তৈরি, migration, tenant bootstrap এবং `~/.config/sentriqon/.env` (mode 0600) লেখে।
-- পরে `sentriqon-mcp` সেই config ফাইল থেকে সেটিংস পড়ে; env হাতে পূরণ করতে হয় না।
-- ঐচ্ছিক: `--role`, `--db`, `--artifacts`, `--force`।
+# ২. এক কমান্ডে সেটআপ (ডাটাবেস তৈরি, migration, tenant bootstrap,
+#    API key একবার প্রিন্ট, এবং ~/.config/sentriqon/.env mode 0600-এ সংরক্ষণ)
+sentriqon-setup --tenant Acme --slug acme --email admin@acme.test --name "Acme Admin"
+# ঐচ্ছিক: --role, --db, --artifacts, --force
+
+# ৩. stdio MCP সার্ভার চালান (স্বয়ংক্রিয়ভাবে ~/.config/sentriqon/.env পড়ে)
+sentriqon-mcp
+
+# ইনস্টল করা সংস্করণ দেখুন
+sentriqon-mcp -v
+sentriqon-setup -v
+
+# নতুন রিলিজে আপগ্রেড এবং বাকি DB migration চালানো
+uv tool upgrade sentriqon   # অথবা: pipx upgrade sentriqon
+sentriqon-update
+```
 
 উদাহরণ:
 

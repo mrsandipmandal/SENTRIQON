@@ -134,3 +134,86 @@ def test_mcp_report_generate_accepts_pdf_format() -> None:
 
     parsed = ReportGenerateInput.model_validate({"scan_id": "scn_1", "format": "pdf"})
     assert parsed.format == "pdf"
+
+
+def test_mcp_threat_lookup_and_remediation_generate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import server as mcp_server
+
+    from sentriqon_api.db.base import Base
+    from sentriqon_api.db.models import Finding, Tenant
+    from sentriqon_api.db.session import make_engine, make_session_factory
+    from sentriqon_api.services import artifacts as artifacts_service
+
+    db_url = f"sqlite:///{tmp_path / 'mcp.db'}"
+    monkeypatch.setenv("SENTRIQON_DATABASE_URL", db_url)
+    monkeypatch.setenv("SENTRIQON_ARTIFACT_DIR", str(tmp_path / "artifacts"))
+
+    engine = make_engine(db_url)
+    Base.metadata.create_all(engine)
+    factory = make_session_factory(engine)
+    try:
+        with factory() as session:
+            tenant = Tenant(name="MCP", slug="mcp-test")
+            session.add(tenant)
+            session.flush()
+            finding = Finding(
+                tenant_id=tenant.id,
+                scan_id="scn_seed",
+                target_id="tgt_seed",
+                fingerprint="fp_1",
+                title="Vulnerable dependency CVE-2024-0001",
+                category="supply_chain",
+                severity="high",
+                confidence="high",
+                affected_location="https://example.test/app",
+                description="Matched CVE-2024-0001 in requests@2.31.0",
+                cwe_ids=["CWE-1104"],
+                standard_refs=["CVE-2024-0001"],
+            )
+            session.add(finding)
+            feed = artifacts_service.ingest_artifact(
+                session,
+                tenant_id=tenant.id,
+                filename="feed.json",
+                data=(
+                    b'{"records":[{"id":"CVE-2024-0001","source":"test","severity":"high",'
+                    b'"affected":["requests@2.31.0"]}]}'
+                ),
+                declared_kind="threat-feed",
+            )
+            session.commit()
+            tenant_id = tenant.id
+            finding_id = finding.id
+            feed_id = feed.artifact.id
+    finally:
+        engine.dispose()
+
+    def _call(tool: str, req_id: int) -> dict[str, Any]:
+        resp = mcp_server.handle(
+            {
+                "method": "tools/call",
+                "id": req_id,
+                "params": {
+                    "name": tool,
+                    "arguments": {"finding_id": finding_id, "threat_artifact_id": feed_id},
+                },
+            },
+            tenant_id,
+            "tester",
+        )
+        assert resp is not None
+        assert resp["result"]["isError"] is False
+        return dict(resp["result"]["structuredContent"])
+
+    lookup_data = _call("sentriqon_threat_lookup", 10)
+    assert lookup_data["finding_id"] == finding_id
+    assert len(lookup_data["matches"]) == 1
+    assert lookup_data["matches"][0]["matched_id"] == "CVE-2024-0001"
+    assert "note" in lookup_data
+
+    rem_data = _call("sentriqon_remediation_generate", 11)
+    assert rem_data["finding_id"] == finding_id
+    assert rem_data["match_count"] == 1
+    assert "note" in rem_data
