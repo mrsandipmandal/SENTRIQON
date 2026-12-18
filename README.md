@@ -23,6 +23,32 @@ The authoritative document is
 (also exported as `.docx`). Agent/contributor guidance is in
 [`AGENTS.md`](./AGENTS.md).
 
+## Quick install (PyPI)
+
+Requires Python ≥ 3.12 and [`uv`](https://docs.astral.sh/uv/) or [`pipx`](https://pipx.pypa.io/).
+
+```bash
+# 1. Install the published package
+uv tool install sentriqon
+# or: pipx install sentriqon
+
+# 2. One-command setup (creates DB, runs migrations, bootstraps tenant,
+#    prints the API key once, and writes ~/.config/sentriqon/.env with mode 0600)
+sentriqon-setup --tenant Acme --slug acme --email admin@acme.test --name "Acme Admin"
+# Optional: --role, --db, --artifacts, --force
+
+# 3. Start the stdio MCP server (reads ~/.config/sentriqon/.env automatically)
+sentriqon-mcp
+
+# Check installed version
+sentriqon-mcp -v
+sentriqon-setup -v
+
+# Upgrade to a new release and apply pending DB migrations
+uv tool upgrade sentriqon   # or: pipx upgrade sentriqon
+sentriqon-update
+```
+
 ## What exists
 
 | Area | State |
