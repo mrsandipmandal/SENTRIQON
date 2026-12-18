@@ -32,7 +32,7 @@ from sentriqon_api.services.identity import bootstrap_admin  # noqa: E402
 try:
     _VERSION = importlib.metadata.version("sentriqon")
 except importlib.metadata.PackageNotFoundError:
-    _VERSION = "0.1.0"
+    _VERSION = "0.1.1"
 
 CONFIG_DIR = Path.home() / ".config" / "sentriqon"
 CONFIG_FILE = CONFIG_DIR / ".env"

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sentriqon"
-version = "0.1.0"
+version = "0.1.1"
 description = "Sentriqon — Universal Security Intelligence & Testing Platform"
 readme = "README.md"
 license = "AGPL-3.0-only"

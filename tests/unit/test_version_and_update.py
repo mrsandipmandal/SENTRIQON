@@ -17,7 +17,7 @@ def test_setup_version_short(
     with pytest.raises(SystemExit) as exc:
         setup.main()
     assert exc.value.code == 0
-    assert "sentriqon-setup 0.1.0" in capsys.readouterr().out
+    assert "sentriqon-setup 0.1.1" in capsys.readouterr().out
 
 
 def test_setup_version_long(
@@ -27,7 +27,7 @@ def test_setup_version_long(
     with pytest.raises(SystemExit) as exc:
         setup.main()
     assert exc.value.code == 0
-    assert "sentriqon-setup 0.1.0" in capsys.readouterr().out
+    assert "sentriqon-setup 0.1.1" in capsys.readouterr().out
 
 
 def test_server_version_short(
@@ -35,7 +35,7 @@ def test_server_version_short(
 ) -> None:
     monkeypatch.setattr("sys.argv", ["sentriqon-mcp", "-v"])
     assert server.main() == 0
-    assert "sentriqon-mcp 0.1.0" in capsys.readouterr().out
+    assert "sentriqon-mcp 0.1.1" in capsys.readouterr().out
 
 
 def test_server_version_long(
@@ -43,7 +43,7 @@ def test_server_version_long(
 ) -> None:
     monkeypatch.setattr("sys.argv", ["sentriqon-mcp", "--version"])
     assert server.main() == 0
-    assert "sentriqon-mcp 0.1.0" in capsys.readouterr().out
+    assert "sentriqon-mcp 0.1.1" in capsys.readouterr().out
 
 
 def test_update_runs_on_configured_home(
@@ -78,4 +78,4 @@ def test_update_runs_on_configured_home(
     assert update.main() == 0
     out = capsys.readouterr().out
     assert "database updated" in out
-    assert "0.1.0" in out
+    assert "0.1.1" in out
