@@ -49,6 +49,20 @@ uv tool upgrade sentriqon   # or: pipx upgrade sentriqon
 sentriqon-update
 ```
 
+### MCP client config
+
+After running `sentriqon-setup`, register the stdio server in Claude Desktop or Cursor (no extra `env` needed because `~/.config/sentriqon/.env` is loaded automatically):
+
+```json
+{
+  "mcpServers": {
+    "sentriqon": {
+      "command": "sentriqon-mcp"
+    }
+  }
+}
+```
+
 ## What exists
 
 | Area | State |
