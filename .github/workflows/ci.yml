@@ -48,6 +48,27 @@ jobs:
           name: sbom
           path: sbom.cdx.json
 
+  mcp-setup-cross-os:
+    name: mcp-setup tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+        with:
+          enable-cache: true
+
+      - name: Sync dependencies
+        run: uv sync --locked
+
+      - name: Test sentriqon-mcp-setup
+        run: uv run pytest tests/unit/test_mcp_setup.py tests/unit/test_setup.py
+
   dependency-scan:
     name: dependency and IaC scan
     runs-on: ubuntu-latest

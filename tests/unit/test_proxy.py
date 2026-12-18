@@ -114,6 +114,54 @@ def test_proxy_url_is_loopback_only() -> None:
     with ScopedProxy(guard) as proxy:
         assert proxy.url.startswith("http://127.0.0.1:")
         assert proxy.port > 0
+        assert proxy.socks_url.startswith("127.0.0.1:")
+        assert proxy.socks_port > 0
+
+
+def _socks_connect(proxy_port: int, host: str, port: int) -> tuple[socket.socket, bytes]:
+    sock = socket.create_connection(("127.0.0.1", proxy_port), timeout=10)
+    sock.sendall(b"\x05\x01\x00")
+    greeting = sock.recv(2)
+    assert greeting == b"\x05\x00"
+    raw_host = host.encode("idna")
+    req = b"\x05\x01\x00\x03" + bytes([len(raw_host)]) + raw_host + port.to_bytes(2, "big")
+    sock.sendall(req)
+    return sock, sock.recv(10)
+
+
+def test_socks_proxy_allows_in_scope_and_relays() -> None:
+    lab_ip = _lab_ip()
+    server = socket.socket()
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind((lab_ip, 0))
+    server.listen(1)
+    port = server.getsockname()[1]
+
+    def serve() -> None:
+        conn, _ = server.accept()
+        data = conn.recv(4096)
+        conn.sendall(b"echo:" + data)
+        conn.close()
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    guard = _guard((lab_ip,), (port,), lab_ip=lab_ip)
+    with ScopedProxy(guard) as proxy:
+        sock, reply = _socks_connect(proxy.socks_port, lab_ip, port)
+        assert reply[:2] == b"\x05\x00"
+        sock.sendall(b"ping")
+        assert sock.recv(4096) == b"echo:ping"
+        sock.close()
+    thread.join(timeout=5)
+    server.close()
+
+
+def test_socks_proxy_refuses_out_of_scope_host() -> None:
+    guard = _guard(("127.0.0.1",), (443,))
+    with ScopedProxy(guard) as proxy:
+        sock, reply = _socks_connect(proxy.socks_port, "other.example.test", 443)
+        assert reply[:2] == b"\x05\x02"
+        sock.close()
 
 
 if __name__ == "__main__":

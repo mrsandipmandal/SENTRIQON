@@ -61,6 +61,10 @@ class ToolchainTool:
     #: through the entry-point name). Host-side the binary file is
     #: still ``binary_names[0]``.
     probe_name: str | None = None
+    #: When True, the name collides with a common unrelated CLI (the Python
+    #: ``httpx`` package), so only SENTRIQON_TOOLS_DIR is trusted for it; a
+    #: bare PATH match is never picked as the scanner.
+    tools_dir_only: bool = False
 
 
 #: Catalog of binary-dependent adapters. "latest" is never allowed; a new
@@ -120,6 +124,49 @@ TOOLCHAIN: dict[str, ToolchainTool] = {
         pinned_version="3.3.0",
         version_args=("--version",),
     ),
+    "subfinder": ToolchainTool(
+        binary_names=("subfinder",),
+        pinned_version="2.6.6",
+        version_args=("-version",),
+    ),
+    "httpx": ToolchainTool(
+        binary_names=("httpx",),
+        pinned_version="1.6.9",
+        version_args=("-version",),
+        tools_dir_only=True,
+    ),
+    "naabu": ToolchainTool(
+        binary_names=("naabu",),
+        pinned_version="2.3.1",
+        version_args=("-version",),
+    ),
+    "katana": ToolchainTool(
+        binary_names=("katana",),
+        pinned_version="1.1.0",
+        version_args=("-version",),
+    ),
+    "nikto": ToolchainTool(
+        binary_names=("nikto.pl", "nikto"),
+        pinned_version="2.5.0",
+        version_args=("-Version",),
+        needs_tool_dir=True,
+    ),
+    "whatweb": ToolchainTool(
+        binary_names=("whatweb",),
+        pinned_version="0.5.5",
+        version_args=("--version",),
+        needs_tool_dir=True,
+    ),
+    "ffuf": ToolchainTool(
+        binary_names=("ffuf",),
+        pinned_version="2.1.0",
+        version_args=("-V",),
+    ),
+    "gobuster": ToolchainTool(
+        binary_names=("gobuster",),
+        pinned_version="3.6.0",
+        version_args=("version",),
+    ),
 }
 
 
@@ -166,7 +213,7 @@ def resolve_tool_binary(plugin_id: str) -> str | None:
     if candidates:
         return str(candidates[0])
     tool = TOOLCHAIN.get(plugin_id)
-    if tool is None:
+    if tool is None or tool.tools_dir_only:
         return None
     return next((p for n in tool.binary_names if (p := shutil.which(n))), None)
 

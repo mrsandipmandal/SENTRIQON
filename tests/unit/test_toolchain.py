@@ -48,6 +48,14 @@ def test_catalog_pins_match_adapter_versions() -> None:
         "semgrep",
         "zap",
         "nuclei",
+        "subfinder",
+        "httpx",
+        "naabu",
+        "katana",
+        "nikto",
+        "whatweb",
+        "ffuf",
+        "gobuster",
     }
     for tool in TOOLCHAIN.values():
         assert tool.pinned_version != "latest"

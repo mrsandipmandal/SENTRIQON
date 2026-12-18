@@ -131,7 +131,9 @@ sentriqon-update
 
 ### MCP Client Config (Claude Desktop / Cursor)
 
-After running `sentriqon-setup`, register `sentriqon-mcp` in your MCP client config (no `env` block is needed unless overriding `~/.config/sentriqon/.env`):
+After running `sentriqon-setup`, run `sentriqon-mcp-setup` to detect installed MCP clients (Claude Desktop, Claude Code, Cursor, VS Code, Windsurf, Cline, Roo Code, Continue, Zed, JetBrains, Gemini CLI, Codex, Copilot CLI, OpenCode, Goose) on Windows, macOS and Linux, select the ones to register, and save with a `.bak` backup. `sentriqon-setup` also offers this at the end unless `--no-mcp` is passed.
+
+Or register manually (no `env` block is needed unless overriding `~/.config/sentriqon/.env`):
 
 ```json
 {

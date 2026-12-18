@@ -578,6 +578,7 @@ def _run_with_workspace_watch(
     *,
     work_dir: Path | None,
     timeout: int,
+    stdin_text: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run ``argv`` and kill it at once if ``/work`` passes the cap.
 
@@ -592,11 +593,15 @@ def _run_with_workspace_watch(
     with (
         tempfile.TemporaryFile(mode="w+t", encoding="utf-8", errors="replace") as out,
         tempfile.TemporaryFile(mode="w+t", encoding="utf-8", errors="replace") as err,
+        tempfile.TemporaryFile(mode="w+t", encoding="utf-8") as stdin_file,
     ):
+        if stdin_text is not None:
+            stdin_file.write(stdin_text)
+            stdin_file.seek(0)
         process: subprocess.Popen[str] = subprocess.Popen(  # noqa: S603
             argv,
             shell=False,
-            stdin=subprocess.DEVNULL,
+            stdin=stdin_file if stdin_text is not None else subprocess.DEVNULL,
             stdout=out,
             stderr=err,
             text=True,
@@ -644,6 +649,7 @@ def run_sandboxed(
     timeout: int,
     allow_unsandboxed: bool = False,
     allow_network: bool = False,
+    stdin_text: str | None = None,
     tool_dir: bool = False,
     extra_env: dict[str, str] | None = None,
     extra_binds: list[tuple[Path, str, bool]] | None = None,
@@ -681,6 +687,7 @@ def run_sandboxed(
             ),
             work_dir=work_dir,
             timeout=effective_timeout,
+            stdin_text=stdin_text,
         )
         sandboxed = SandboxResult(result.returncode, result.stdout or "", result.stderr or "", True)
         if work_dir is not None and _workspace_bytes(work_dir) > WORKSPACE_LIMIT_BYTES:
@@ -691,7 +698,8 @@ def run_sandboxed(
     result = subprocess.run(  # noqa: S603
         argv,
         shell=False,
-        stdin=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL if stdin_text is None else None,
+        input=stdin_text,
         timeout=effective_timeout,
         capture_output=True,
         text=True,

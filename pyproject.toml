@@ -51,6 +51,7 @@ Changelog = "https://github.com/mrsandipmandal/SENTRIQON/releases"
 sentriqon-mcp = "sentriqon_mcp.server:main"
 sentriqon-setup = "sentriqon_mcp.setup:main"
 sentriqon-update = "sentriqon_mcp.update:main"
+sentriqon-mcp-setup = "sentriqon_mcp.mcp_setup:main"
 
 [tool.uv]
 package = true

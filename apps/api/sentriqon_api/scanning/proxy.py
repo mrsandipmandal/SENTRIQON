@@ -1,44 +1,38 @@
 """Scoped egress proxy for network tools (spec §8.3, §9.4, ADR-0020).
 
-A host-side HTTP proxy that only forwards CONNECT tunnels to
-destinations the ``EgressGuard`` allows. Network tools run inside the
-bubblewrap sandbox with ``--share-net`` (they share the host network
-namespace, so they can reach this proxy on localhost) and are pointed
-at it through fixed argv/env. The tool itself never gets a direct
-socket to the target: every byte goes through this proxy, which
-re-checks the destination through the guard before connecting.
-Out-of-scope destinations are refused with ``403``.
+A host-side proxy pair that only forwards connections to destinations
+the ``EgressGuard`` allows. Network tools run inside the bubblewrap
+sandbox with ``--share-net`` (they share the host network namespace, so
+they can reach this proxy on localhost) and are pointed at one of the
+two loopback listeners:
 
-Why a proxy and not a namespace filter: user namespaces with private
-network namespaces do not work on this host (``Operation not
-permitted``), and per-destination iptables/nft rules need root. The
-proxy is the enforcement point that does not need root: it runs in
-the worker process, checks ``guard.check_url`` for every CONNECT,
-and resolves DNS itself so a rebind cannot swap the address after
-the check.
+- an HTTP proxy (``proxy.url``): CONNECT tunnels for TLS and
+  absolute-form plain HTTP for cleartext;
+- a SOCKS5 CONNECT proxy (``proxy.socks_url``): used by tools whose
+  only proxy option is SOCKS5 (naabu ``-proxy``).
+
+Both listeners re-check the destination through ``guard.check_url``
+before connecting and resolve DNS themselves so a rebuild cannot swap
+the address after the check. Out-of-scope destinations are refused
+(HTTP 403, SOCKS5 reply 0x02).
 
 Limits (lab slice, ADR-0020):
 
-- HTTP CONNECT for TLS and absolute-form plain HTTP (GET/POST/PUT/
-  DELETE/HEAD with a full URL) for cleartext. Nuclei sends
-  absolute-form requests for http:// targets and CONNECT only for
-  https://, so plain proxying is needed; it goes through the same
-  guard check, resolver pinning, and connect path as CONNECT.
-  Origin-form requests (no host in the request line) are refused.
-- No authentication. The proxy listens on loopback only and lives
-  for one scan. The sandbox shares the host network namespace, so a
-  tool could in theory talk to other localhost services; the guard
-  here still blocks every non-scope destination through the proxy,
-  and the sandbox filesystem isolation limits the rest.
-- One destination check per CONNECT or per plain request. Redirects
-  inside the tunnel are the tool's own business; the guard already
-  approved the host.
+- Loopback only, no authentication, one scan lifetime. The sandbox
+  shares the host network namespace, so a tool could in theory talk to
+  other localhost services; the guard here still blocks every
+  non-scope destination through the proxy, and the sandbox filesystem
+  isolation limits the rest.
+- One destination check per HTTP request or per SOCKS5 CONNECT.
+  Redirects inside the tunnel are the tool's own business; the guard
+  already approved the host.
 """
 
 from __future__ import annotations
 
 import ipaddress
 import socket
+import socketserver
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -49,18 +43,149 @@ from sentriqon_api.scanning.egress import EgressDenied, EgressGuard
 _TUNNEL_TIMEOUT_SECONDS = 120.0
 
 
+def _guarded_connect(guard: EgressGuard, host: str, port: int) -> socket.socket | None:
+    """Guard-check one destination and connect to a pinned address."""
+    scheme = "https" if port == 443 else "http"
+    url = f"{scheme}://{host}:{port}/"
+    try:
+        guard.check_url(url)
+    except EgressDenied:
+        return None
+    try:
+        literal = ipaddress.ip_address(host)
+        addresses = [str(literal)]
+    except ValueError:
+        addresses = guard.resolver(host)
+    if not addresses:
+        return None
+    for address in addresses:
+        try:
+            return socket.create_connection((address, port), timeout=10)
+        except OSError:
+            continue
+    return None
+
+
+def _relay(client: socket.socket, target: socket.socket) -> None:
+    """Pump bytes both ways until either side closes."""
+    client.settimeout(_TUNNEL_TIMEOUT_SECONDS)
+    target.settimeout(_TUNNEL_TIMEOUT_SECONDS)
+
+    def pump(src: socket.socket, dst: socket.socket) -> None:
+        try:
+            while True:
+                data = src.recv(65536)
+                if not data:
+                    break
+                dst.sendall(data)
+        except OSError:
+            pass
+        finally:
+            try:
+                dst.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+
+    threads: list[threading.Thread] = []
+    for src, dst in ((client, target), (target, client)):
+        thread = threading.Thread(target=pump, args=(src, dst), daemon=True)
+        thread.start()
+        threads.append(thread)
+    for thread in threads:
+        thread.join(timeout=_TUNNEL_TIMEOUT_SECONDS + 5)
+
+
+def _recv_exact(conn: socket.socket, size: int) -> bytes:
+    data = b""
+    while len(data) < size:
+        chunk = conn.recv(size - len(data))
+        if not chunk:
+            return b""
+        data += chunk
+    return data
+
+
+class _SocksHandler(socketserver.BaseRequestHandler):
+    """Minimal SOCKS5 CONNECT handler (RFC 1928, no auth, IPv4/domain/IPv6)."""
+
+    def handle(self) -> None:
+        conn: socket.socket = self.request
+        guard: EgressGuard = self.server.guard  # type: ignore[attr-defined]
+        try:
+            head = _recv_exact(conn, 2)
+            if len(head) < 2 or head[0] != 5:
+                return
+            methods = _recv_exact(conn, head[1])
+            if not methods:
+                return
+            conn.sendall(b"\x05\x00")
+            req = _recv_exact(conn, 4)
+            if len(req) < 4 or req[0] != 5 or req[1] != 1:
+                conn.sendall(b"\x05\x07\x00\x01" + b"\x00" * 6)
+                return
+            atyp = req[3]
+            if atyp == 1:
+                raw = _recv_exact(conn, 4)
+                if len(raw) < 4:
+                    return
+                host = socket.inet_ntoa(raw)
+            elif atyp == 3:
+                size = _recv_exact(conn, 1)
+                if not size:
+                    return
+                raw = _recv_exact(conn, size[0])
+                if len(raw) < size[0]:
+                    return
+                host = raw.decode("ascii", errors="replace").lower().rstrip(".")
+            elif atyp == 4:
+                raw = _recv_exact(conn, 16)
+                if len(raw) < 16:
+                    return
+                host = socket.inet_ntop(socket.AF_INET6, raw)
+            else:
+                conn.sendall(b"\x05\x08\x00\x01" + b"\x00" * 6)
+                return
+            raw_port = _recv_exact(conn, 2)
+            if len(raw_port) < 2:
+                return
+            port = int.from_bytes(raw_port, "big")
+            target = _guarded_connect(guard, host, port)
+            if target is None:
+                conn.sendall(b"\x05\x02\x00\x01" + b"\x00" * 6)
+                return
+            try:
+                conn.sendall(b"\x05\x00\x00\x01" + b"\x00" * 6)
+                _relay(conn, target)
+            finally:
+                target.close()
+        except OSError:
+            pass
+
+
+class _SocksServer(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
 class ScopedProxy:
-    """One-shot loopback HTTP CONNECT proxy scoped by an EgressGuard."""
+    """One-shot loopback HTTP + SOCKS5 proxy scoped by an EgressGuard."""
 
     def __init__(self, guard: EgressGuard) -> None:
         self._guard = guard
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
+        self._socks: _SocksServer | None = None
+        self._socks_thread: threading.Thread | None = None
         self.port: int = 0
+        self.socks_port: int = 0
 
     @property
     def url(self) -> str:
         return f"http://127.0.0.1:{self.port}"
+
+    @property
+    def socks_url(self) -> str:
+        return f"127.0.0.1:{self.socks_port}"
 
     def __enter__(self) -> ScopedProxy:
         guard = self._guard
@@ -72,28 +197,6 @@ class ScopedProxy:
             def log_message(self, format: str, *args: object) -> None:  # noqa: A002 - stdlib name
                 return None
 
-            def _connect_target(self, host: str, port: int) -> socket.socket | None:
-                """Guard-check one destination and connect to a pinned address."""
-                scheme = "https" if port == 443 else "http"
-                url = f"{scheme}://{host}:{port}/"
-                try:
-                    guard.check_url(url)
-                except EgressDenied:
-                    return None
-                try:
-                    literal = ipaddress.ip_address(host)
-                    addresses = [str(literal)]
-                except ValueError:
-                    addresses = guard.resolver(host)
-                if not addresses:
-                    return None
-                for address in addresses:
-                    try:
-                        return socket.create_connection((address, port), timeout=10)
-                    except OSError:
-                        continue
-                return None
-
             def do_CONNECT(self) -> None:  # noqa: N802 - stdlib name
                 parts = urlsplit(f"http://{self.path}")
                 host = (parts.hostname or "").lower().rstrip(".")
@@ -102,22 +205,22 @@ class ScopedProxy:
                 except ValueError:
                     self._refuse(b"400 Bad Request")
                     return
-                target = self._connect_target(host, port)
+                target = _guarded_connect(guard, host, port)
                 if target is None:
                     self._refuse(b"403 Forbidden")
                     return
                 try:
                     self.send_response_only(200)
                     self.end_headers()
-                    self._relay(target)
+                    _relay(self.connection, target)
                 except OSError:
                     pass
                 finally:
                     target.close()
 
             def _handle_plain(self) -> None:
-                # Absolute-form only: self.path is a full URL. Nuclei
-                # sends these for http:// targets via -proxy. Guard the
+                # Absolute-form only: self.path is a full URL. Tools send
+                # these for http:// targets via the proxy. Guard the
                 # destination through the same path as CONNECT, then
                 # forward with an origin-form request line.
                 parts = urlsplit(self.path)
@@ -130,7 +233,7 @@ class ScopedProxy:
                 except ValueError:
                     self._refuse(b"400 Bad Request")
                     return
-                target = self._connect_target(host, port)
+                target = _guarded_connect(guard, host, port)
                 if target is None:
                     self._refuse(b"403 Forbidden")
                     return
@@ -185,38 +288,15 @@ class ScopedProxy:
                 self.wfile.write(b"HTTP/1.0 " + status + b"\r\nContent-Length: 0\r\n\r\n")
                 self.wfile.flush()
 
-            def _relay(self, target: socket.socket) -> None:
-                client = self.connection
-                client.settimeout(_TUNNEL_TIMEOUT_SECONDS)
-                target.settimeout(_TUNNEL_TIMEOUT_SECONDS)
-                threads: list[threading.Thread] = []
-
-                def pump(src: socket.socket, dst: socket.socket) -> None:
-                    try:
-                        while True:
-                            data = src.recv(65536)
-                            if not data:
-                                break
-                            dst.sendall(data)
-                    except OSError:
-                        pass
-                    finally:
-                        try:
-                            dst.shutdown(socket.SHUT_WR)
-                        except OSError:
-                            pass
-
-                for src, dst in ((client, target), (target, client)):
-                    thread = threading.Thread(target=pump, args=(src, dst), daemon=True)
-                    thread.start()
-                    threads.append(thread)
-                for thread in threads:
-                    thread.join(timeout=_TUNNEL_TIMEOUT_SECONDS + 5)
-
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
         self.port = int(self._server.server_address[1])
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
+        self._socks = _SocksServer(("127.0.0.1", 0), _SocksHandler)
+        self._socks.guard = guard  # type: ignore[attr-defined]
+        self.socks_port = int(self._socks.server_address[1])
+        self._socks_thread = threading.Thread(target=self._socks.serve_forever, daemon=True)
+        self._socks_thread.start()
         return self
 
     def __exit__(self, *exc: object) -> None:
@@ -227,3 +307,10 @@ class ScopedProxy:
         if self._thread is not None:
             self._thread.join(timeout=5)
             self._thread = None
+        if self._socks is not None:
+            self._socks.shutdown()
+            self._socks.server_close()
+            self._socks = None
+        if self._socks_thread is not None:
+            self._socks_thread.join(timeout=5)
+            self._socks_thread = None

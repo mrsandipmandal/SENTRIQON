@@ -1,0 +1,93 @@
+"""Shared bounded-run helpers for the recon network adapters.
+
+Every adapter that uses this module runs the same fixed path: guard-check
+targets first, then one sandboxed process with ``--share-net`` that can
+only reach the target through the one-shot loopback ``ScopedProxy``.
+"""
+
+from __future__ import annotations
+
+import tempfile
+from collections.abc import Callable
+from pathlib import Path
+
+from sentriqon_api.config import load_settings
+from sentriqon_api.scanning.contracts import JobSpec, RawFinding, ScannerAdapter
+from sentriqon_api.scanning.egress import EgressDenied, EgressGuard
+from sentriqon_api.scanning.proxy import ScopedProxy
+from sentriqon_api.scanning.sandbox import run_sandboxed
+from sentriqon_api.scanning.toolchain import require_binary, toolchain_status
+
+
+def require_tool(plugin_id: str, missing: str) -> str:
+    """Resolve the pinned binary or raise ``AdapterUnavailable``."""
+    found_binary, found_version = toolchain_status(plugin_id)
+    return require_binary(
+        plugin_id,
+        missing,
+        binary=found_binary,
+        installed=found_version,
+    )
+
+
+def target_urls(job: JobSpec, label: str) -> list[str]:
+    """Approved URL prefixes (or ``https://<host>/``), deduplicated."""
+    if not job.url_prefixes and not job.hosts:
+        raise ValueError(f"{label} requires at least one in-scope URL or host")
+    urls = list(job.url_prefixes) or [f"https://{host}/" for host in job.hosts]
+    return list(dict.fromkeys(urls))
+
+
+def checked_urls(job: JobSpec, guard: EgressGuard, label: str) -> list[str]:
+    """Return the approved targets after every one passes the guard."""
+    if job.max_requests_per_second < 1:
+        raise ValueError("max_requests_per_second must be >= 1")
+    urls = target_urls(job, label)
+    for url in urls:
+        guard.check_url(url)
+    return urls
+
+
+def in_scope(guard: EgressGuard, url: str) -> bool:
+    """True when the guard accepts the URL. Never raises."""
+    try:
+        guard.check_url(url)
+    except EgressDenied:
+        return False
+    return True
+
+
+def run_report(
+    adapter: ScannerAdapter,
+    job: JobSpec,
+    guard: EgressGuard,
+    report_name: str,
+    build_argv: Callable[[str, str], list[str]],
+    parse: Callable[[str], list[RawFinding]],
+    *,
+    stdin_text: str | None = None,
+    use_socks: bool = False,
+) -> list[RawFinding]:
+    """Run one sandboxed tool through the scoped proxy and parse its report."""
+    with tempfile.TemporaryDirectory(prefix=f"{adapter.plugin_id}-") as tmp:
+        tmp_path = Path(tmp)
+        report_path = str(tmp_path / report_name)
+        with ScopedProxy(guard) as proxy:
+            proxy_url = proxy.socks_url if use_socks else proxy.url
+            argv = build_argv(report_path, proxy_url)
+            result = run_sandboxed(
+                argv,
+                tool_path=Path(argv[0]),
+                work_dir=tmp_path,
+                timeout=job.max_duration_seconds,
+                allow_unsandboxed=not load_settings().sandbox_binary_tools,
+                allow_network=True,
+                stdin_text=stdin_text,
+            )
+        if result.returncode != 0:
+            raise RuntimeError(f"tool exited {result.returncode}: {result.stderr[:500]}")
+        report = Path(report_path)
+        if not report.is_file():
+            raise RuntimeError(f"tool wrote no report: {result.stderr[:500]}")
+        text = report.read_text(encoding="utf-8", errors="replace")
+    return parse(text)

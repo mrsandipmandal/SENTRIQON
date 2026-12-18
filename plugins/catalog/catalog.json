@@ -88,6 +88,54 @@
       "capabilities": ["port_scan", "service_version"]
     },
     {
+      "plugin_id": "naabu",
+      "name": "ProjectDiscovery Naabu",
+      "version": "2.3.1",
+      "capabilities": ["port_scan"]
+    },
+    {
+      "plugin_id": "subfinder",
+      "name": "ProjectDiscovery Subfinder",
+      "version": "2.6.6",
+      "capabilities": ["subdomain_enumeration"]
+    },
+    {
+      "plugin_id": "httpx",
+      "name": "ProjectDiscovery httpx",
+      "version": "1.6.9",
+      "capabilities": ["web_probe", "technology_detection"]
+    },
+    {
+      "plugin_id": "katana",
+      "name": "ProjectDiscovery Katana",
+      "version": "1.1.0",
+      "capabilities": ["web_crawl", "endpoint_discovery"]
+    },
+    {
+      "plugin_id": "nikto",
+      "name": "Nikto",
+      "version": "2.5.0",
+      "capabilities": ["web_server_scan", "misconfiguration_detection"]
+    },
+    {
+      "plugin_id": "whatweb",
+      "name": "WhatWeb",
+      "version": "0.5.5",
+      "capabilities": ["technology_fingerprint"]
+    },
+    {
+      "plugin_id": "ffuf",
+      "name": "FFUF",
+      "version": "2.1.0",
+      "capabilities": ["directory_discovery"]
+    },
+    {
+      "plugin_id": "gobuster",
+      "name": "Gobuster",
+      "version": "3.6.0",
+      "capabilities": ["directory_discovery"]
+    },
+    {
       "plugin_id": "availability",
       "name": "Controlled availability (load)",
       "version": "1.0.0",

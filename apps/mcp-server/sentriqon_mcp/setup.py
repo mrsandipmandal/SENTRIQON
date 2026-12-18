@@ -70,6 +70,11 @@ def main() -> int:
     parser.add_argument("--db", default=str(DEFAULT_DB))
     parser.add_argument("--artifacts", default=str(DEFAULT_ARTIFACTS))
     parser.add_argument("--force", action="store_true")
+    parser.add_argument(
+        "--no-mcp",
+        action="store_true",
+        help="Do not offer to register the MCP server in installed clients.",
+    )
     parser.add_argument("-v", "--version", action="version", version=f"sentriqon-setup {_VERSION}")
     args = parser.parse_args()
 
@@ -105,6 +110,12 @@ def main() -> int:
     print("")
     print("Run the MCP server with:")
     print("  sentriqon-mcp")
+
+    if not args.no_mcp and sys.stdin.isatty():
+        from . import mcp_setup
+
+        print("")
+        mcp_setup.run_setup()
     return 0
 
 
