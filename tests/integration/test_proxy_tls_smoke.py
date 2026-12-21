@@ -1,9 +1,10 @@
 """Live smoke test: a real TLS target reached through the scoped HTTP CONNECT proxy.
 
 The unit tests in ``tests/unit/test_proxy.py`` relay plaintext bytes over CONNECT.
-This test starts a real HTTPS server with a self-signed certificate on the lab
-LAN address and performs a TLS handshake with certificate verification through
-``ScopedProxy``'s HTTP listener, so HTTPS proxy handling is exercised for real.
+This test starts a real HTTPS server with a self-signed certificate on loopback
+and performs a TLS handshake with certificate verification through
+``ScopedProxy``'s HTTP listener. It uses the same test-only guard seam as the
+WebSocket tests so it runs on hosts with no LAN address.
 """
 
 from __future__ import annotations
@@ -18,28 +19,17 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
+import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
+from sentriqon_api.scanning import egress
 from sentriqon_api.scanning.egress import EgressGuard
 from sentriqon_api.scanning.proxy import ScopedProxy
 
 _TLS_BODY = b"sentriqon-tls-ok"
-
-
-def _lab_ip() -> str:
-    """A non-loopback local IPv4 address; loopback is blocked by the guard."""
-    address = socket.gethostbyname(socket.gethostname())
-    if address.startswith("127."):
-        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        try:
-            probe.connect(("192.0.2.1", 80))
-            address = probe.getsockname()[0]
-        finally:
-            probe.close()
-    return address
 
 
 def _write_self_signed_cert(directory: Path, lab_ip: str) -> tuple[Path, Path]:
@@ -119,24 +109,37 @@ def _connect_tunnel(proxy_port: int, authority: str) -> socket.socket:
     return sock
 
 
-def test_tls_target_reached_through_scoped_http_connect_proxy(tmp_path: Path) -> None:
-    lab_ip = _lab_ip()
-    cert_path, key_path = _write_self_signed_cert(tmp_path, lab_ip)
+def test_tls_target_reached_through_scoped_http_connect_proxy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_ip_is_blocked = egress.ip_is_blocked
 
-    with _https_fixture(lab_ip, cert_path, key_path) as port:
+    def allow_loopback(
+        ip: ipaddress.IPv4Address | ipaddress.IPv6Address, *, allow_private: bool
+    ) -> bool:
+        if ip.is_loopback:
+            return False
+        return real_ip_is_blocked(ip, allow_private=allow_private)
+
+    # Test-only seam: production still blocks loopback unconditionally.
+    monkeypatch.setattr(egress, "ip_is_blocked", allow_loopback)
+    host = "127.0.0.1"
+    cert_path, key_path = _write_self_signed_cert(tmp_path, host)
+
+    with _https_fixture(host, cert_path, key_path) as port:
         guard = EgressGuard(
-            allowed_hosts=frozenset({lab_ip}),
+            allowed_hosts=frozenset({host}),
             url_prefixes=(),
             allowed_ports=frozenset({port}),
             allow_private=True,
-            resolver=lambda _host: [lab_ip],
+            resolver=lambda _host: [host],
         )
         with ScopedProxy(guard) as proxy:
-            sock = _connect_tunnel(proxy.port, f"{lab_ip}:{port}")
+            sock = _connect_tunnel(proxy.port, f"{host}:{port}")
             client_context = ssl.create_default_context(cafile=str(cert_path))
-            with client_context.wrap_socket(sock, server_hostname=lab_ip) as tls:
+            with client_context.wrap_socket(sock, server_hostname=host) as tls:
                 tls.sendall(
-                    f"GET / HTTP/1.1\r\nHost: {lab_ip}:{port}\r\nConnection: close\r\n\r\n".encode()
+                    f"GET / HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n".encode()
                 )
                 response = b""
                 while True:
