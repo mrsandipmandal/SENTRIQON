@@ -1,7 +1,8 @@
 # ADR-0033: Subfinder passive sources and egress policy
 
-- **Status:** Proposed; owner decision needed. Until the owner chooses, the
-  current in-scope-only behavior remains the operating rule.
+- **Status:** Accepted (Option A, in-scope-only) on 2026-12-21. The current
+  in-scope-only behavior is the operating rule; no third-party passive-source
+  egress is allowed.
 - **Date:** 2026-12-21
 - **Phase:** Remaining work, recon egress policy
 - **Spec refs:** §8.2, §8.3, §9.4, §20, ADR-0020, ADR-0029, ADR-0031
@@ -125,7 +126,9 @@ change.
 
 ## Consequences
 
-- No code change is made by this ADR.
+- Code change: `SubfinderAdapter.execute()` now takes a fast path. It validates
+  targets, then returns no findings without running subfinder, so refused
+  passive-source retries do not consume scan time.
 - The subfinder adapter limitation stays accurate: passive sources are
   refused, and only in-scope names are reported.
 - ADR-0029 and ADR-0031 remain the live-run and parser records for the

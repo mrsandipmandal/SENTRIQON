@@ -1,0 +1,8 @@
+/login                (Status: 200) [Size: 38]
+/admin                (Status: 301) [Size: 0] [--> /admin/]
+/docs                 (Status: 200) [Size: 36]
+/robots.txt           (Status: 200) [Size: 50]
+/.git/HEAD            (Status: 200) [Size: 21]
+/.env                 (Status: 200) [Size: 22]
+/backups              (Status: 301) [Size: 0] [--> /backups/]
+/health               (Status: 200) [Size: 3]

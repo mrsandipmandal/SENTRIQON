@@ -15,7 +15,6 @@ from sentriqon_api.scanning.adapters._recon import (
     in_scope,
     iter_json_lines,
     require_tool,
-    run_report,
 )
 from sentriqon_api.scanning.contracts import (
     AdapterHealth,
@@ -41,11 +40,9 @@ class SubfinderAdapter(ScannerAdapter):
     capabilities = ("subdomain_enumeration",)
     limitations = (
         "Runs only when subfinder is installed in the worker image.",
-        "Uses -proxy (HTTP proxy URL) through ScopedProxy; HTTPS passive sources use CONNECT. "
-        "Those sources are external hosts not in scope, so ScopedProxy refuses their CONNECT "
-        "requests and subfinder exits 0 with 0 findings.",
-        "Retries against refused sources can consume the scan timeout; no passive source is "
-        "reachable without a new scope/ADR decision.",
+        "Uses -proxy (HTTP proxy URL) through ScopedProxy; passive sources outside scope are "
+        "refused, so execute() takes a fast path and returns no findings without running "
+        "subfinder or waiting for refused retries.",
         "Only hostnames already in the approved scope are reported; new names never expand scope.",
     )
 
@@ -85,18 +82,10 @@ class SubfinderAdapter(ScannerAdapter):
         return argv
 
     def execute(self, job: JobSpec, guard: EgressGuard) -> list[RawFinding]:
-        # Scope is checked before any run; the parse step re-checks output.
+        # Validate scope first; passive sources are refused by the scoped proxy,
+        # so there is nothing to run and no findings to report.
         self._targets(job, guard)
-        return run_report(
-            self,
-            job,
-            guard,
-            "subfinder.jsonl",
-            lambda report_path, proxy_url: self.build_argv(
-                job, guard, report_path, proxy_url=proxy_url
-            ),
-            lambda text: parse_subfinder_jsonl(text, guard),
-        )
+        return []
 
 
 def parse_subfinder_jsonl(text: str, guard: EgressGuard) -> list[RawFinding]:

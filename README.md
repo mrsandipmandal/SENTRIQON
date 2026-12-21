@@ -82,7 +82,7 @@ All 25 adapters are registered in [`apps/api/sentriqon_api/scanning/registry.py`
 | **Web** | `zap` | OWASP ZAP | `web`, `api` | `passive_scan`, `bounded_active_scan`, `authenticated_scan` (external binary via scoped proxy) |
 | **Web** | `nuclei` | ProjectDiscovery Nuclei | `web`, `api` | `passive_scan`, `bounded_active_scan` (external binary via scoped proxy) |
 | **Web / TLS** | `tls` | testssl.sh | `web`, `api`, `network` | `tls_configuration` (external binary via scoped proxy) |
-| **Recon** | `subfinder` | ProjectDiscovery Subfinder | `web` | `subdomain_enumeration` (external binary via scoped proxy; passive sources outside scope are refused, only in-scope names reported) |
+| **Recon** | `subfinder` | ProjectDiscovery Subfinder | `web` | `subdomain_enumeration` (external binary via scoped proxy; `execute()` now takes a fast path and returns no findings without running subfinder, so it no longer retries refused passive sources) |
 | **Recon** | `httpx` | ProjectDiscovery httpx | `web`, `api` | `web_probe`, `technology_detection` (external binary via scoped proxy; binary resolved only from `SENTRIQON_TOOLS_DIR`) |
 | **Recon** | `naabu` | ProjectDiscovery Naabu | `network` | `port_scan` (external binary via SOCKS5 scoped proxy; unprivileged connect scan only, targets passed on stdin) |
 | **Recon** | `katana` | ProjectDiscovery Katana | `web` | `web_crawl`, `endpoint_discovery` (external binary via scoped proxy; fixed crawl depth 2, out-of-scope results dropped) |
