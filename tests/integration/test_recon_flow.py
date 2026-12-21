@@ -278,6 +278,41 @@ def test_missing_recon_adapter_fails_its_tool_run_and_scan_continues(
     assert ran_tools == set(RECON_ADAPTERS) - {"katana"}
 
 
+def test_missing_discovery_adapter_fails_its_tool_run_and_scan_continues(
+    session_factory: sessionmaker[Session],
+    admin: tuple[Tenant, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One missing discovery binary fails its ToolRun without running; the scan completes."""
+    tenant, _ = admin
+    seen: list[tuple[list[str], dict]] = []
+    _fake_tools(monkeypatch, missing={"nikto"}, seen=seen)
+
+    with session_factory() as session:
+        scan_id = _queue_scan(
+            session, tenant.id, DISCOVERY_ADAPTERS, idempotency_key="discovery-miss"
+        )
+        result = run_scan(session, tenant_id=tenant.id, scan_id=scan_id, guard=_guard())
+        session.commit()
+
+        assert result.status == "completed"
+        runs = _tool_runs(session, scan_id)
+        assert set(runs) == set(DISCOVERY_ADAPTERS)
+        assert runs["nikto"].status == "failed"
+        assert "not installed" in (runs["nikto"].error or "")
+        assert runs["nikto"].finding_count == 0
+        for pid in set(DISCOVERY_ADAPTERS) - {"nikto"}:
+            assert runs[pid].status == "completed"
+            assert runs[pid].finding_count == 1
+
+        categories = {finding.category for finding in _scan_findings(session, scan_id)}
+        assert categories == {"web_technology", "web_discovered_path"}
+
+    # The missing binary was refused before any sandbox run; no nikto process ran.
+    ran_tools = {Path(argv[0]).name for argv, _ in seen}
+    assert ran_tools == set(DISCOVERY_ADAPTERS) - {"nikto"}
+
+
 def test_worker_runs_only_the_discovery_adapters_selected_by_the_plan(
     session_factory: sessionmaker[Session],
     admin: tuple[Tenant, str],

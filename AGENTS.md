@@ -17,7 +17,8 @@
   host the pinned binaries are installed under `~/.local/sentriqon-tools/<tool>/<version>/`
   and each one has a recorded live lab run (ADR-0015, ADR-0017, ADR-0020, ADR-0024,
   ADR-0029 for the recon set, ADR-0030 for the discovery set, ADR-0031 for the
-  flag and parser audit against the installed versions).
+  flag and parser audit against the installed versions, ADR-0032 for the
+  TLS-through-CONNECT proxy smoke test).
   That folder is not on `PATH`: set `SENTRIQON_TOOLS_DIR=~/.local/sentriqon-tools` or
   `health()`/`GET /plugins` report every tool `available=False`. On a host with no
   binary, `health()` reports `available=False` as well.
@@ -187,6 +188,7 @@ Read §2.3 (principles), §7.5, §8 (authorization/scope/egress), §9.4 (plugin 
 - Only OpenAPI **JSON**, GraphQL **SDL** and protobuf **source** are parsed. YAML OpenAPI returns `422 invalid_inventory` on purpose; do not "fix" it without adding a parser dependency and an ADR update.
 - `auth_profiles` stores `secret_ref` only. A literal credential is rejected (`422 secret_ref_required`). `security/secrets.py` resolves `env://` and `vault://` refs at scan time; a ref that does not resolve refuses the scan. Never stash plaintext.
 - WebSocket tests patch `scanning.egress.ip_is_blocked` to reach a loopback fixture server. That seam is **test-only**; loopback stays blocked in production.
+- `tests/integration/test_proxy_tls_smoke.py` starts a real HTTPS fixture on loopback with a self-signed certificate and verifies a TLS handshake plus HTTP GET through `ScopedProxy`'s HTTP CONNECT listener. It uses the same test-only `egress.ip_is_blocked` loopback seam, so it runs on hosts with no LAN address (ADR-0032).
 - The `bwrap` sandbox needs the `/lib` and `/lib64` binds (dynamic loader) and a `/bin` symlink (script shebangs). Sandbox bounds (ADR-0014): only the one binary file and the one artifact file bind; 1 GiB memory via `systemd-run` (missing `systemd-run` refuses the run), 500 MiB `/work` workspace killed mid-run when passed, 300s max run (worker revalidation `duration_exceeds_worker_limit`); one scan at a time via `.worker.lock` (`WorkerBusy`). Network tools run with `--share-net` and reach the target only through the one-shot loopback proxy in `scanning/proxy.py`, which re-checks the guard and pins DNS (ADR-0020). Nmap refuses in `execute()` (`NetworkToolBlocked`) because raw sockets cannot use an HTTP CONNECT proxy. Version probes (`health()`) use the same sandbox without an input file or work dir; with no `bwrap`/`systemd-run` a probe reports no version (tool shows available with its pin) but a scan still refuses.
 
 ## Delivery constraints
