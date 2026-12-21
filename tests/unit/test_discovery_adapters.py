@@ -95,6 +95,7 @@ def test_whatweb_argv_is_passive_and_proxied(monkeypatch: pytest.MonkeyPatch) ->
     # WhatWeb --proxy parses host:port by splitting on ':', so a URL scheme
     # would break it (host "http", port 0).
     assert argv[argv.index("--proxy") + 1] == "127.0.0.1:43210"
+    assert "--follow-redirect=never" in argv
     assert argv[-1] == "https://app.example.test/"
 
 
@@ -312,3 +313,37 @@ def test_discovery_adapters_report_unavailable_without_binary(
         health = adapter.health()
         assert health.available is False
         assert health.detail
+
+
+def test_ffuf_parser_drops_out_of_scope_redirect_target() -> None:
+    text = (
+        '{"results":['
+        '{"url":"https://app.example.test/admin","status":301,"length":0,'
+        '"redirectlocation":"https://other.example.test/admin/"}]}'
+    )
+    findings = parse_ffuf_json(text, "https://app.example.test/", _guard())
+    assert findings == []
+
+
+def test_gobuster_parser_drops_out_of_scope_redirect_target() -> None:
+    text = "admin (Status: 301) [Size: 0] [--> https://other.example.test/admin/]\n"
+    findings = parse_gobuster_output(text, "https://app.example.test/", _guard())
+    assert findings == []
+
+
+def test_whatweb_parser_drops_out_of_scope_redirect_target() -> None:
+    text = (
+        '[{"target":"https://app.example.test/","redirect":"https://other.example.test/",'
+        '"plugins":{"Nginx":{"version":["1.24"]}}}]'
+    )
+    findings = parse_whatweb_json(text, _guard())
+    assert findings == []
+
+
+def test_nikto_parser_drops_out_of_scope_redirect_target() -> None:
+    text = (
+        '{"vulnerabilities":[{"id":"1","method":"GET","url":"/admin/",'
+        '"msg":"Admin panel exposed","redirect":"https://other.example.test/x"}]}'
+    )
+    findings = parse_nikto_json(text, "https://app.example.test/", _guard())
+    assert findings == []

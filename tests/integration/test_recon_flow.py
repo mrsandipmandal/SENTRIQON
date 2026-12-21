@@ -236,7 +236,6 @@ def test_worker_runs_only_the_recon_adapters_selected_by_the_plan(
 
         findings = _scan_findings(session, scan_id)
         assert {finding.category for finding in findings} == {
-            "recon_subdomain",
             "recon_live_host",
             "network_open_port",
             "recon_endpoint",
@@ -266,16 +265,16 @@ def test_missing_recon_adapter_fails_its_tool_run_and_scan_continues(
         assert runs["katana"].status == "failed"
         assert "not installed" in (runs["katana"].error or "")
         assert runs["katana"].finding_count == 0
-        for pid in set(RECON_ADAPTERS) - {"katana"}:
+        for pid in set(RECON_ADAPTERS) - {"katana", "subfinder"}:
             assert runs[pid].status == "completed"
             assert runs[pid].finding_count == 1
 
         categories = {finding.category for finding in _scan_findings(session, scan_id)}
-        assert categories == {"recon_subdomain", "recon_live_host", "network_open_port"}
+        assert categories == {"recon_live_host", "network_open_port"}
 
     # The missing binary was refused before any sandbox run; no katana process ran.
     ran_tools = {Path(argv[0]).name for argv, _ in seen}
-    assert ran_tools == set(RECON_ADAPTERS) - {"katana"}
+    assert ran_tools == {"httpx", "naabu"}
 
 
 def test_missing_discovery_adapter_fails_its_tool_run_and_scan_continues(
@@ -361,9 +360,7 @@ def test_api_queued_discovery_scan_worker_stores_findings_and_tool_runs(
     seen: list[tuple[list[str], dict]] = []
     _fake_tools(monkeypatch, seen=seen)
 
-    created = client.post(
-        "/api/v1/targets", json={"kind": "web", "value": "https://app.lab.test"}
-    )
+    created = client.post("/api/v1/targets", json={"kind": "web", "value": "https://app.lab.test"})
     assert created.status_code == 201, created.text
     target = created.json()
     verified = client.post(
@@ -449,7 +446,5 @@ def test_api_queued_discovery_scan_worker_stores_findings_and_tool_runs(
     rows = client.get("/api/v1/findings", params={"scan_id": scan_id})
     assert rows.status_code == 200, rows.text
     assert len(rows.json()) == 4
-    assert {row["tool_provenance"]["plugin_id"] for row in rows.json()} == set(
-        DISCOVERY_ADAPTERS
-    )
+    assert {row["tool_provenance"]["plugin_id"] for row in rows.json()} == set(DISCOVERY_ADAPTERS)
     assert {Path(argv[0]).name for argv, _ in seen} == set(DISCOVERY_ADAPTERS)

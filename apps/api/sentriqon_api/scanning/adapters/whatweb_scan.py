@@ -12,6 +12,8 @@ from urllib.parse import urlsplit
 from sentriqon_api.scanning.adapters._recon import (
     in_scope,
     load_json,
+    redirect_in_scope,
+    redirect_value,
     require_tool,
     run_report,
     target_urls,
@@ -36,8 +38,9 @@ class WhatwebAdapter(ScannerAdapter):
         "Runs only when whatweb is installed in the worker image.",
         "WhatWeb --proxy accepts host:port only (no scheme); the adapter strips http:// from "
         "ScopedProxy's URL. Passing a URL made WhatWeb connect to host 'http' on port 0.",
-        "Redirects inside a CONNECT tunnel are not re-checked by the proxy; findings outside "
-        "scope are dropped from parsed output.",
+        "Automatic redirects are disabled (--follow-redirect=never); redirects inside a CONNECT "
+        "tunnel are not re-checked by the proxy; findings outside scope are dropped from parsed "
+        "output.",
         "Aggression level is fixed at 1 (passive).",
         "Fingerprints only the approved URL through the scoped proxy.",
     )
@@ -79,6 +82,7 @@ class WhatwebAdapter(ScannerAdapter):
             str(self.prepare_job(job)["threads"]),
             "--log-json",
             output_path,
+            "--follow-redirect=never",
         ]
         if proxy_url:
             # WhatWeb --proxy takes host[:port], not a URL; passing
@@ -117,6 +121,8 @@ def parse_whatweb_json(text: str, guard: EgressGuard) -> list[RawFinding]:
             continue
         target = str(entry.get("target") or "").strip()
         if not target.startswith(("http://", "https://")) or not in_scope(guard, target):
+            continue
+        if not redirect_in_scope(guard, target, redirect_value(entry)):
             continue
         plugins = entry.get("plugins", {})
         if not isinstance(plugins, dict):

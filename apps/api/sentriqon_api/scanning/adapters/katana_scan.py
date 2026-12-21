@@ -14,6 +14,8 @@ from sentriqon_api.scanning.adapters._recon import (
     checked_urls,
     in_scope,
     iter_json_lines,
+    redirect_in_scope,
+    redirect_value,
     require_tool,
     run_report,
     target_urls,
@@ -41,8 +43,8 @@ class KatanaAdapter(ScannerAdapter):
         "Runs only when katana is installed in the worker image.",
         "Uses -proxy (HTTP proxy URL) through ScopedProxy (HTTP CONNECT for HTTPS, "
         "absolute-form for HTTP); verified against a live lab fixture.",
-        "Redirects followed inside a CONNECT tunnel are not re-checked by the proxy; "
-        "findings outside scope are dropped from parsed output.",
+        "Automatic redirects are disabled (-dr); redirects followed inside a CONNECT tunnel "
+        "are not re-checked by the proxy; findings outside scope are dropped from parsed output.",
         "Crawl depth is fixed at 2; no headless browser mode.",
     )
 
@@ -81,6 +83,7 @@ class KatanaAdapter(ScannerAdapter):
             "-jsonl",
             "-no-color",
             "-disable-update-check",
+            "-dr",
             "-d",
             str(_CRAWL_DEPTH),
             "-rate-limit",
@@ -120,6 +123,14 @@ def parse_katana_jsonl(text: str, guard: EgressGuard) -> list[RawFinding]:
             continue
         endpoint = str(request.get("endpoint") or "").strip()
         if not endpoint.startswith(("http://", "https://")) or not in_scope(guard, endpoint):
+            continue
+        headers = response.get("headers") if isinstance(response.get("headers"), dict) else {}
+        redirect = (
+            redirect_value(request)
+            or redirect_value(response)
+            or (redirect_value(headers) if isinstance(headers, dict) else None)
+        )
+        if not redirect_in_scope(guard, endpoint, redirect):
             continue
         if endpoint in seen:
             continue

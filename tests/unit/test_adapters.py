@@ -102,6 +102,7 @@ def test_nuclei_argv_honours_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None
 
     assert argv[argv.index("-rate-limit") + 1] == "3"
     assert argv[argv.index("-concurrency") + 1] == "2"
+    assert "-dr" in argv
 
 
 def test_tls_argv_pins_host_and_port(monkeypatch: pytest.MonkeyPatch) -> None:

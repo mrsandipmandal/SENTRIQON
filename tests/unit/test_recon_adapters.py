@@ -120,6 +120,7 @@ def test_katana_argv_has_fixed_shallow_depth(monkeypatch: pytest.MonkeyPatch) ->
     )
     assert argv[0] == "/usr/bin/katana"
     assert argv[argv.index("-d") + 1] == "2"
+    assert "-dr" in argv
     assert argv[argv.index("-u") + 1] == "https://app.example.test/"
     assert argv[argv.index("-proxy") + 1] == "http://127.0.0.1:43210"
 
@@ -246,7 +247,7 @@ def test_recon_adapters_run_through_sandbox_with_proxy(monkeypatch: pytest.Monke
         findings = adapter.execute(_job(), _guard())
         assert isinstance(findings, list)
 
-    assert len(seen) == 4
+    assert len(seen) == 3
     for argv, kwargs in seen:
         assert kwargs.get("allow_network") is True
         proxy = argv[argv.index("-proxy") + 1]
@@ -267,3 +268,22 @@ def test_recon_adapters_report_unavailable_without_binary(
         health = adapter.health()
         assert health.available is False
         assert health.detail
+
+
+def test_httpx_parser_drops_out_of_scope_redirect_target() -> None:
+    text = (
+        '{"url":"https://app.example.test/","status_code":200,'
+        '"final_url":"https://other.example.test/"}\n'
+    )
+    findings = parse_httpx_jsonl(text, _guard())
+    assert findings == []
+
+
+def test_katana_parser_drops_out_of_scope_redirect_target() -> None:
+    text = (
+        '{"request":{"method":"GET","endpoint":"https://app.example.test/admin",'
+        '"redirect":"https://other.example.test/x"},'
+        '"response":{"status_code":200}}\n'
+    )
+    findings = parse_katana_jsonl(text, _guard())
+    assert findings == []

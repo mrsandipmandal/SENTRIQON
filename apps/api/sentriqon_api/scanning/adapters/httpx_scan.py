@@ -14,6 +14,8 @@ from sentriqon_api.scanning.adapters._recon import (
     checked_urls,
     in_scope,
     iter_json_lines,
+    redirect_in_scope,
+    redirect_value,
     require_tool,
     run_report,
     target_urls,
@@ -110,6 +112,8 @@ def parse_httpx_jsonl(text: str, guard: EgressGuard) -> list[RawFinding]:
     for item in iter_json_lines(text):
         url = str(item.get("url") or item.get("input") or "").strip()
         if not url.startswith(("http://", "https://")) or not in_scope(guard, url):
+            continue
+        if not redirect_in_scope(guard, url, redirect_value(item)):
             continue
         status = item.get("status_code")
         title = str(item.get("title") or "")

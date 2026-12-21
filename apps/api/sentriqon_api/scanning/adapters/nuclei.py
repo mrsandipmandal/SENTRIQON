@@ -80,6 +80,7 @@ class NucleiAdapter(ScannerAdapter):
             "-concurrency",
             str(spec["concurrency"]),
             "-disable-update-check",
+            "-dr",
         ]
         templates = NUCLEI_TEMPLATES_DIR
         if templates.is_dir():

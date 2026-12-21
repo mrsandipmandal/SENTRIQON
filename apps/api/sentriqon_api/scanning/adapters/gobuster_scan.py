@@ -19,6 +19,8 @@ from sentriqon_api.scanning.adapters._discovery import (
 from sentriqon_api.scanning.adapters._recon import (
     in_scope,
     load_json,
+    redirect_in_scope,
+    redirect_value,
     require_tool,
     run_report,
 )
@@ -110,7 +112,9 @@ class GobusterAdapter(ScannerAdapter):
 
 #: gobuster 3.6 dir output line, e.g. "admin (Status: 301) [Size: 0]".
 _GOBUSTER_TEXT = re.compile(
-    r"^(?P<path>\S+)\s+\(Status:\s*(?P<status>\d+)\)(?:\s+\[Size:\s*(?P<size>\d+)\])?"
+    r"^(?P<path>\S+)\s+\(Status:\s*(?P<status>\d+)\)"
+    r"(?:\s+\[Size:\s*(?P<size>\d+)\])?"
+    r"(?:\s+\[-->\s*(?P<redirect>\S+)\])?"
 )
 
 #: Terminal erase sequences can prefix result lines even with --no-color.
@@ -142,6 +146,7 @@ def parse_gobuster_output(text: str, base_url: str, guard: EgressGuard) -> list[
                         "path": match.group("path"),
                         "status": int(match.group("status")),
                         "size": int(match.group("size")) if match.group("size") else None,
+                        "redirect": match.group("redirect"),
                     }
                 )
                 continue
@@ -157,6 +162,8 @@ def parse_gobuster_output(text: str, base_url: str, guard: EgressGuard) -> list[
             continue
         url = path if path.startswith(("http://", "https://")) else base_url + path.lstrip("/")
         if not in_scope(guard, url):
+            continue
+        if not redirect_in_scope(guard, url, redirect_value(entry)):
             continue
         findings.append(
             path_finding(

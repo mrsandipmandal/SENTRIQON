@@ -19,6 +19,8 @@ from sentriqon_api.scanning.adapters._discovery import (
 from sentriqon_api.scanning.adapters._recon import (
     in_scope,
     load_json,
+    redirect_in_scope,
+    redirect_value,
     require_tool,
     run_report,
 )
@@ -127,6 +129,8 @@ def parse_ffuf_json(text: str, base_url: str, guard: EgressGuard) -> list[RawFin
             if word:
                 url = base_url + word.lstrip("/")
         if not url.startswith(("http://", "https://")) or not in_scope(guard, url):
+            continue
+        if not redirect_in_scope(guard, url, redirect_value(entry)):
             continue
         findings.append(
             path_finding(
