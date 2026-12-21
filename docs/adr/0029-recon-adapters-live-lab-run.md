@@ -93,8 +93,9 @@ decision and an ADR.
    `EgressGuard.check_url` check and resolver pinning; refused destinations
    get SOCKS5 reply `0x02`). naabu uses the SOCKS5 listener.
 
-## Tests
+Discovery adapters (`nikto`, `whatweb`, `ffuf`, `gobuster`) have their own install and live lab run record in ADR-0030.
 
+## Tests
 - `tests/unit/test_proxy.py`: added SOCKS5 allow+relay and out-of-scope
   refusal tests; the existing HTTP proxy tests still pass.
 - `tests/unit/test_recon_adapters.py`: naabu argv now expects no `-host`
@@ -103,3 +104,69 @@ decision and an ADR.
 - No adapter ignores scope: out-of-scope targets still raise
   `EgressDenied` before any run, and parser output outside scope is
   dropped.
+
+## Proxy flag verification (all eight tools, 2026-12-21)
+
+Every adapter passes its proxy as an argv flag. The sandbox clears the host
+environment (`bwrap --clearenv`) and injects no `HTTP_PROXY`, so there is no
+second, unverified proxy path. This table gives the verified flag, the value
+`run_report` supplies, and the transport through `ScopedProxy`.
+
+| Tool | Flag | Value passed | Listener / transport |
+|---|---|---|---|
+| `subfinder` | `-proxy` | `http://127.0.0.1:<port>` (`proxy.url`) | HTTP proxy; passive source APIs use HTTPS `CONNECT` |
+| `httpx` | `-proxy` | `http://127.0.0.1:<port>` (`proxy.url`) | HTTP proxy; `CONNECT` for HTTPS, absolute-form for HTTP |
+| `naabu` | `-proxy` | `127.0.0.1:<port>` (`proxy.socks_url`) | SOCKS5 only; flag rejects an `http://` URL |
+| `katana` | `-proxy` | `http://127.0.0.1:<port>` (`proxy.url`) | HTTP proxy; `CONNECT` / absolute-form |
+| `nikto` | `-useproxy` | `http://127.0.0.1:<port>` (`proxy.url`) | HTTP proxy; `CONNECT` / absolute-form |
+| `whatweb` | `--proxy` | `127.0.0.1:<port>` (scheme stripped) | HTTP proxy; `CONNECT` / absolute-form |
+| `ffuf` | `-x` | `http://127.0.0.1:<port>` (`proxy.url`) | HTTP proxy; `CONNECT` / absolute-form |
+| `gobuster` | `--proxy` | `http://127.0.0.1:<port>` (`proxy.url`) | HTTP proxy; `CONNECT` / absolute-form |
+
+Live smoke on 2026-12-21: real adapter `execute()` path, sandbox (`bwrap` +
+1 GiB `systemd-run` scope), through `ScopedProxy`, against a local HTTP
+fixture at `192.168.1.19:18080` with scope `allow_private=True`:
+
+| Adapter | Result |
+|---|---|
+| `subfinder` | OK, 0 findings (external passive sources refused by the proxy) |
+| `httpx` | OK, 1 `recon_live_host` finding |
+| `naabu` | OK, 1 `network_open_port` finding |
+| `katana` | OK, 1 `recon_endpoint` finding |
+| `nikto` | OK, 0 findings on the plain fixture |
+| `whatweb` | OK, 1 `web_technology` finding |
+| `ffuf` | OK, 5 `web_discovered_path` findings |
+| `gobuster` | OK, 5 `web_discovered_path` findings |
+
+### Limitations and fixes found by this verification
+
+1. **`whatweb --proxy` takes `host:port`, not a URL.** Its parser splits the
+   argument on `:`; `http://127.0.0.1:43210` became host `http`, port `0`.
+   `WhatwebAdapter.build_argv` now strips the scheme and passes
+   `127.0.0.1:43210`. The local wrapper also uses `#!/usr/bin/env sh` (not
+   `#!/bin/sh`): a `/bin/sh` shebang makes the sandbox follow the `/bin`
+   symlink and bind `/` read-only, so bwrap cannot create `/work`.
+2. **`nikto -useproxy` accepts `http://host:port`.** It parses the URL into
+   `PROXYHOST`/`PROXYPORT` itself. Nikto 2.5.0's JSON reporter calls
+   `JSON->new` while only loading `JSON::PP` (upstream bug), so `-Format json`
+   exits 255 unless `JSON.pm` is loaded; the local install patches line 102 of
+   `plugins/nikto_report_json.plugin` to `JSON::PP->new` (recorded in its
+   `INSTALL.txt`).
+3. **`gobuster 3.6 dir` has no `--format` flag.** Passing it failed with
+   `unknown flag: --format`. The adapter now omits it and parses gobuster's
+   text lines (`path (Status: N) [Size: N]`), while still accepting JSON/JSONL.
+   `--proxy` accepts `http://host:port`.
+4. **`subfinder` passive sources cannot work through the scoped proxy.** A
+   logging proxy run on 2026-12-21 confirmed `-proxy` is honoured: subfinder
+   sent `CONNECT` requests for `leakix.net:443`, `api.hackertarget.com:443`,
+   `otx.alienvault.com:443`, `dnsdumpster.com:443`,
+   `certificatedetails.com:443` and `jonlu.ca:443` (earlier run also saw
+   `crt.sh:443`), all external to the approved scope, so `ScopedProxy` refuses
+   them (HTTP 403). Subfinder then returns 0 findings, and retries against the
+   refused sources can use the scan timeout. The adapter only reports host
+   names already in scope. Reaching third-party passive sources needs a new
+   owner decision and an ADR; do not widen the proxy silently.
+5. **Tunnel redirects are not re-checked.** The proxy approves the destination
+   host/port at request or `CONNECT` time; redirects followed inside the
+   tunnel are the tool's own business (existing `proxy.py` limitation). Output
+   parsing still drops any finding outside scope.

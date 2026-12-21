@@ -7,25 +7,23 @@ through the scoped loopback proxy inside the sandbox.
 from __future__ import annotations
 
 import json
-import tempfile
-from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
-from sentriqon_api.config import load_settings
+from sentriqon_api.scanning.adapters._recon import (
+    in_scope,
+    require_tool,
+    run_report,
+    target_urls,
+)
 from sentriqon_api.scanning.contracts import (
     AdapterHealth,
     JobSpec,
     RawFinding,
     ScannerAdapter,
 )
-from sentriqon_api.scanning.egress import EgressDenied, EgressGuard
-from sentriqon_api.scanning.proxy import ScopedProxy
-from sentriqon_api.scanning.sandbox import run_sandboxed
-from sentriqon_api.scanning.toolchain import (
-    binary_health,
-    require_binary,
-    toolchain_status,
-)
+from sentriqon_api.scanning.egress import EgressGuard
+from sentriqon_api.scanning.toolchain import binary_health
 
 
 class WhatwebAdapter(ScannerAdapter):
@@ -36,6 +34,8 @@ class WhatwebAdapter(ScannerAdapter):
     capabilities = ("technology_fingerprint",)
     limitations = (
         "Runs only when whatweb is installed in the worker image.",
+        "WhatWeb --proxy accepts host:port only (no scheme); the adapter strips http:// from "
+        "ScopedProxy's URL. Passing a URL made WhatWeb connect to host 'http' on port 0.",
         "Aggression level is fixed at 1 (passive).",
         "Fingerprints only the approved URL through the scoped proxy.",
     )
@@ -48,15 +48,12 @@ class WhatwebAdapter(ScannerAdapter):
             raise ValueError("WhatWeb requires at least one in-scope URL or host")
 
     def prepare_job(self, job: JobSpec) -> dict[str, Any]:
-        target = job.url_prefixes[0] if job.url_prefixes else f"https://{job.hosts[0]}/"
         return {
-            "target_url": target,
+            "target_url": target_urls(job, "WhatWeb")[0],
             "threads": max(1, job.max_concurrency),
-            "timeout_seconds": job.max_duration_seconds,
         }
 
     def _targets(self, job: JobSpec, guard: EgressGuard) -> str:
-        self.validate_config(job)
         target = str(self.prepare_job(job)["target_url"])
         guard.check_url(target)
         return target
@@ -69,14 +66,7 @@ class WhatwebAdapter(ScannerAdapter):
         proxy_url: str | None = None,
     ) -> list[str]:
         target = self._targets(job, guard)
-        found_binary, found_version = toolchain_status(self.plugin_id)
-        binary = require_binary(
-            self.plugin_id,
-            "whatweb is not installed in this worker image",
-            binary=found_binary,
-            installed=found_version,
-        )
-        spec = self.prepare_job(job)
+        binary = require_tool(self.plugin_id, "whatweb is not installed in this worker image")
         argv = [
             binary,
             "-a",
@@ -84,38 +74,33 @@ class WhatwebAdapter(ScannerAdapter):
             "--color=never",
             "--no-errors",
             "--max-threads",
-            str(spec["threads"]),
+            str(self.prepare_job(job)["threads"]),
             "--log-json",
             output_path,
         ]
         if proxy_url:
-            argv.extend(["--proxy", proxy_url])
+            # WhatWeb --proxy takes host[:port], not a URL; passing
+            # "http://host:port" makes it split on ':' and connect to host "http".
+            parsed = urlsplit(proxy_url)
+            if not parsed.hostname or not parsed.port:
+                raise ValueError(f"WhatWeb proxy must be host:port, got {proxy_url!r}")
+            argv.extend(["--proxy", f"{parsed.hostname}:{parsed.port}"])
         argv.append(target)
         return argv
 
     def execute(self, job: JobSpec, guard: EgressGuard) -> list[RawFinding]:
         self._targets(job, guard)
-        with tempfile.TemporaryDirectory(prefix="whatweb-") as tmp:
-            tmp_path = Path(tmp)
-            report_path = str(tmp_path / "whatweb.json")
-            with ScopedProxy(guard) as proxy:
-                argv = self.build_argv(job, guard, report_path, proxy.url)
-                result = run_sandboxed(
-                    argv,
-                    tool_path=Path(argv[0]),
-                    work_dir=tmp_path,
-                    timeout=job.max_duration_seconds,
-                    allow_unsandboxed=not load_settings().sandbox_binary_tools,
-                    allow_network=True,
-                    tool_dir=True,
-                )
-            if result.returncode != 0:
-                raise RuntimeError(f"tool exited {result.returncode}: {result.stderr[:500]}")
-            report = Path(report_path)
-            if not report.is_file():
-                raise RuntimeError(f"tool wrote no report: {result.stderr[:500]}")
-            text = report.read_text(encoding="utf-8", errors="replace")
-        return parse_whatweb_json(text, guard)
+        return run_report(
+            self,
+            job,
+            guard,
+            "whatweb.json",
+            lambda report_path, proxy_url: self.build_argv(
+                job, guard, report_path, proxy_url=proxy_url
+            ),
+            lambda text: parse_whatweb_json(text, guard),
+            tool_dir=True,
+        )
 
 
 def parse_whatweb_json(text: str, guard: EgressGuard) -> list[RawFinding]:
@@ -133,12 +118,8 @@ def parse_whatweb_json(text: str, guard: EgressGuard) -> list[RawFinding]:
     for entry in data:
         if not isinstance(entry, dict):
             continue
-        target = str(entry.get("target", "")).strip()
-        if not target.startswith(("http://", "https://")):
-            continue
-        try:
-            guard.check_url(target)
-        except EgressDenied:
+        target = str(entry.get("target") or "").strip()
+        if not target.startswith(("http://", "https://")) or not in_scope(guard, target):
             continue
         plugins = entry.get("plugins", {})
         if not isinstance(plugins, dict):

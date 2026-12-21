@@ -37,7 +37,10 @@ class SubfinderAdapter(ScannerAdapter):
     capabilities = ("subdomain_enumeration",)
     limitations = (
         "Runs only when subfinder is installed in the worker image.",
-        "Passive source queries go through the scoped proxy; sources outside scope are refused.",
+        "Uses -proxy (HTTP proxy URL). Passive sources are external hosts not in scope, so "
+        "ScopedProxy refuses their CONNECT requests; subfinder usually returns 0 findings.",
+        "Retries against refused sources can consume the scan timeout; no passive source is "
+        "reachable without a new scope/ADR decision.",
         "Only hostnames already in the approved scope are reported; new names never expand scope.",
     )
 
@@ -105,11 +108,11 @@ def parse_subfinder_jsonl(text: str, guard: EgressGuard) -> list[RawFinding]:
             continue
         if not isinstance(item, dict):
             continue
-        host = str(item.get("host", "")).strip().lower().rstrip(".")
+        host = str(item.get("host") or "").strip().lower().rstrip(".")
         if not host or host in seen or not _in_scope(guard, host):
             continue
         seen.add(host)
-        source = str(item.get("source", ""))
+        source = str(item.get("source") or "")
         findings.append(
             RawFinding(
                 title=f"In-scope host {host} found by passive enumeration",

@@ -10,9 +10,14 @@
   URL, contract-driven), the offline static adapters (`mobile-static`,
   `desktop-static`, `network-inventory`, `supply-chain-static`,
   `threat-intel-static`, `availability`) and `tls`. ZAP, Nuclei, testssl.sh,
-  Schemathesis, Nmap, Trivy, Checkov and Semgrep adapters are implemented. On this
+  Schemathesis, Nmap, Trivy, Checkov and Semgrep adapters are implemented, plus the
+  recon/discovery adapters `subfinder` (2.6.6), `httpx` (1.6.9), `naabu` (2.3.1),
+  `katana` (1.1.0), `nikto` (2.5.0), `whatweb` (0.5.5), `ffuf` (2.1.0) and
+  `gobuster` (3.6; `gobuster version` prints `3.6` for the v3.6.0 release). On this
   host the pinned binaries are installed under `~/.local/sentriqon-tools/<tool>/<version>/`
-  and each one has a recorded live lab run (ADR-0015, ADR-0017, ADR-0020, ADR-0024).
+  and each one has a recorded live lab run (ADR-0015, ADR-0017, ADR-0020, ADR-0024,
+  ADR-0029 for the recon set, ADR-0030 for the discovery set, ADR-0031 for the
+  flag and parser audit against the installed versions).
   That folder is not on `PATH`: set `SENTRIQON_TOOLS_DIR=~/.local/sentriqon-tools` or
   `health()`/`GET /plugins` report every tool `available=False`. On a host with no
   binary, `health()` reports `available=False` as well.
@@ -30,6 +35,16 @@
   `apps/dashboard/index.html`, `packages/`, `plugins/catalog/catalog.json`,
   `plugins/schemas/plugin-manifest.schema.json`, `mcp/contracts.py`,
   `migrations/`, `scripts/` and `tests/`.
+- Recon/discovery adapters (subfinder, httpx, naabu, katana, nikto, whatweb, ffuf,
+  gobuster) are opt-in through a scan plan's `adapter_ids` (not in `DEFAULT_WEB_ADAPTERS`
+  or `DEFAULT_NETWORK_ADAPTERS`). They share `scanning/adapters/_recon.py` (guard check,
+  sandboxed `run_report`, `ScopedProxy` HTTP/SOCKS5 listeners) and
+  `scanning/adapters/_discovery.py` (directory discovery only: `ffuf` and `gobuster` use
+  the bundled small wordlist `scanning/rules/discovery-small.txt`, never a password list;
+  `gobuster` runs `dir` mode only). `naabu` targets go on stdin and its proxy is SOCKS5
+  (`proxy.socks_url`); `subfinder`'s passive sources are external hosts refused by the
+  scoped proxy, so it reports only in-scope names. `httpx` has `tools_dir_only=True` in
+  `TOOLCHAIN` because a Python CLI with the same name can sit on PATH.
 - Phase slices implemented: Phase 4 static mobile (APK/IPA) analysis; Phase 5 static
   desktop (PE/MSI/MSIX/Mach-O/macOS app) analysis; Phase 6 static network inventory,
   Nmap adapter (parser/argv only when the `nmap` binary exists) and bounded
@@ -168,7 +183,7 @@ Read §2.3 (principles), §7.5, §8 (authorization/scope/egress), §9.4 (plugin 
 - `main.py`, `scripts/run_worker.py`, `scripts/bootstrap.py` and `scripts/local_agent.py` run `db.migrate.upgrade_head()`. There is no `create_all` fallback in app code: a model change needs a new migration in `migrations/versions/`. Only `tests/conftest.py` still calls `create_all` for fast throwaway SQLite fixtures.
 - Adapters must degrade when the tool is absent: `health()` reports `available=False`, `build_argv` raises `AdapterUnavailable`, and the worker records a failed `ToolRun` instead of crashing the scan loop.
 - `mock-lab` is lab-only and must never be a production default (`DEFAULT_WEB_ADAPTERS` = `zap`, `nuclei`, `tls`).
-- ZAP, Nuclei, testssl.sh, Schemathesis, Nmap, Trivy, Checkov and Semgrep adapters are unit-tested via their report parsers, and each one also has a recorded live lab run against the local lab fixture (ADR-0015, ADR-0017, ADR-0020). Nmap is the exception: it refuses (`NetworkToolBlocked`, raw sockets).
+- ZAP, Nuclei, testssl.sh, Schemathesis, Nmap, Trivy, Checkov and Semgrep adapters are unit-tested via their report parsers, and each one also has a recorded live lab run against the local lab fixture (ADR-0015, ADR-0017, ADR-0020). Nmap is the exception: it refuses (`NetworkToolBlocked`, raw sockets). The recon/discovery adapters follow the same rule: unit tests in `tests/unit/test_recon_adapters.py` and `tests/unit/test_discovery_adapters.py`, plan/worker integration in `tests/integration/test_recon_flow.py`, the subfinder/httpx/naabu/katana live lab run in ADR-0029, the nikto/whatweb/ffuf/gobuster live lab run in ADR-0030, and the flag/parser audit against the installed tool versions in ADR-0031. The `ffuf`/`gobuster` wordlist is `apps/api/sentriqon_api/scanning/rules/discovery-small.txt` (small, bundled, directory-only; no password brute force, no DDoS/load tooling).
 - Only OpenAPI **JSON**, GraphQL **SDL** and protobuf **source** are parsed. YAML OpenAPI returns `422 invalid_inventory` on purpose; do not "fix" it without adding a parser dependency and an ADR update.
 - `auth_profiles` stores `secret_ref` only. A literal credential is rejected (`422 secret_ref_required`). `security/secrets.py` resolves `env://` and `vault://` refs at scan time; a ref that does not resolve refuses the scan. Never stash plaintext.
 - WebSocket tests patch `scanning.egress.ip_is_blocked` to reach a loopback fixture server. That seam is **test-only**; loopback stays blocked in production.

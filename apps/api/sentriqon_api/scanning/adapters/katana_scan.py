@@ -38,6 +38,7 @@ class KatanaAdapter(ScannerAdapter):
     capabilities = ("web_crawl", "endpoint_discovery")
     limitations = (
         "Runs only when katana is installed in the worker image.",
+        "Uses -proxy (HTTP proxy URL) through ScopedProxy; verified against a live lab fixture.",
         "Crawl depth is fixed at 2; no headless browser mode.",
         "Discoveries outside the approved scope are dropped, never added.",
     )
@@ -125,13 +126,13 @@ def parse_katana_jsonl(text: str, guard: EgressGuard) -> list[RawFinding]:
         response = item.get("response") or {}
         if not isinstance(request, dict) or not isinstance(response, dict):
             continue
-        endpoint = str(request.get("endpoint", request.get("url", ""))).strip()
+        endpoint = str(request.get("endpoint") or request.get("url") or "").strip()
         if not endpoint.startswith(("http://", "https://")) or not in_scope(guard, endpoint):
             continue
         if endpoint in seen:
             continue
         seen.add(endpoint)
-        method = str(request.get("method", "GET")).upper()
+        method = str(request.get("method") or "GET").upper()
         status = response.get("status_code")
         tech_raw = response.get("technologies", [])
         tech = [str(t) for t in tech_raw] if isinstance(tech_raw, list) else []

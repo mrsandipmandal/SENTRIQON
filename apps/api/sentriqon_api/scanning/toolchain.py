@@ -164,7 +164,8 @@ TOOLCHAIN: dict[str, ToolchainTool] = {
     ),
     "gobuster": ToolchainTool(
         binary_names=("gobuster",),
-        pinned_version="3.6.0",
+        # `gobuster version` prints "3.6" for the v3.6.0 release.
+        pinned_version="3.6",
         version_args=("version",),
     ),
 }

@@ -35,6 +35,9 @@ class HttpxAdapter(ScannerAdapter):
     capabilities = ("web_probe", "technology_detection")
     limitations = (
         "Runs only when the ProjectDiscovery httpx binary is installed in the worker image.",
+        "Uses -proxy (HTTP proxy URL); HTTPS targets use HTTP CONNECT and plain HTTP uses "
+        "absolute-form through ScopedProxy.",
+        "Redirects followed inside the tunnel are not re-guarded by the proxy.",
         "Probes only approved URLs/hosts; redirects outside scope stay out of scope.",
         "Passive/no-probe mode; no directory fuzzing or brute force.",
     )
@@ -114,7 +117,7 @@ def parse_httpx_jsonl(text: str, guard: EgressGuard) -> list[RawFinding]:
             continue
         if not isinstance(item, dict):
             continue
-        url = str(item.get("url", item.get("input", ""))).strip()
+        url = str(item.get("url") or item.get("input") or "").strip()
         if not url.startswith(("http://", "https://")) or not in_scope(guard, url):
             continue
         status = item.get("status_code")

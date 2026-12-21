@@ -67,6 +67,9 @@ def run_report(
     *,
     stdin_text: str | None = None,
     use_socks: bool = False,
+    input_path: Path | None = None,
+    tool_dir: bool = False,
+    ok_codes: tuple[int, ...] = (0,),
 ) -> list[RawFinding]:
     """Run one sandboxed tool through the scoped proxy and parse its report."""
     with tempfile.TemporaryDirectory(prefix=f"{adapter.plugin_id}-") as tmp:
@@ -79,12 +82,14 @@ def run_report(
                 argv,
                 tool_path=Path(argv[0]),
                 work_dir=tmp_path,
+                input_path=input_path,
                 timeout=job.max_duration_seconds,
                 allow_unsandboxed=not load_settings().sandbox_binary_tools,
                 allow_network=True,
                 stdin_text=stdin_text,
+                tool_dir=tool_dir,
             )
-        if result.returncode != 0:
+        if result.returncode not in ok_codes:
             raise RuntimeError(f"tool exited {result.returncode}: {result.stderr[:500]}")
         report = Path(report_path)
         if not report.is_file():

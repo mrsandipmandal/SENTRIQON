@@ -132,7 +132,7 @@
     {
       "plugin_id": "gobuster",
       "name": "Gobuster",
-      "version": "3.6.0",
+      "version": "3.6",
       "capabilities": ["directory_discovery"]
     },
     {

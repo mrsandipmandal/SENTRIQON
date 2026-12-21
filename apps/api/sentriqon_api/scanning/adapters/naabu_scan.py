@@ -46,6 +46,8 @@ class NaabuAdapter(ScannerAdapter):
     limitations = (
         "Runs only when naabu is installed in the worker image.",
         "Connect scan only; no raw sockets, no SYN scan.",
+        "naabu -proxy is SOCKS5-only, so the adapter passes proxy.socks_url (127.0.0.1:port), "
+        "not the HTTP CONNECT listener; targets go on stdin because 2.3.1 ignores -host/-list.",
         "Never scans ports or hosts outside the approved scope.",
     )
 
@@ -161,7 +163,7 @@ def parse_naabu_jsonl(text: str, guard: EgressGuard) -> list[RawFinding]:
             continue
         if not isinstance(item, dict):
             continue
-        host = str(item.get("host", item.get("ip", ""))).strip()
+        host = str(item.get("host") or item.get("ip") or "").strip()
         port = item.get("port")
         if not host or port is None:
             continue

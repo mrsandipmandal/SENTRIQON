@@ -188,6 +188,23 @@ def test_naabu_parser_marks_risky_ports_critical() -> None:
     assert findings[0].severity == "critical"
 
 
+def test_naabu_parser_accepts_ip_only_real_output() -> None:
+    # naabu 2.3.1 writes no "host" key when the input target is an IP address.
+    text = (
+        '{"ip":"93.184.216.34","timestamp":"2026-12-21T06:38:37Z",'
+        '"port":443,"protocol":"tcp","tls":false}\n'
+    )
+    guard = EgressGuard(
+        allowed_hosts=frozenset({"93.184.216.34"}),
+        url_prefixes=(),
+        allowed_ports=frozenset({443}),
+        resolver=lambda _h: ["93.184.216.34"],
+    )
+    findings = parse_naabu_jsonl(text, guard)
+    assert len(findings) == 1
+    assert findings[0].affected_location == "network:93.184.216.34:443"
+
+
 def test_katana_parser_drops_out_of_scope_endpoints() -> None:
     text = "\n".join(
         [

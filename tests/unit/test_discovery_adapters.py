@@ -6,11 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from sentriqon_api.scanning.adapters.ffuf_scan import (
-    DISCOVERY_WORDLIST,
-    FfufAdapter,
-    parse_ffuf_json,
-)
+from sentriqon_api.scanning.adapters._discovery import DISCOVERY_WORDLIST
+from sentriqon_api.scanning.adapters.ffuf_scan import FfufAdapter, parse_ffuf_json
 from sentriqon_api.scanning.adapters.gobuster_scan import (
     GobusterAdapter,
     parse_gobuster_output,
@@ -19,12 +16,16 @@ from sentriqon_api.scanning.adapters.nikto_scan import NiktoAdapter, parse_nikto
 from sentriqon_api.scanning.adapters.whatweb_scan import WhatwebAdapter, parse_whatweb_json
 from sentriqon_api.scanning.contracts import AdapterUnavailable, JobSpec
 from sentriqon_api.scanning.egress import EgressDenied, EgressGuard
+from sentriqon_api.scanning.sandbox import SandboxResult
 
-_PINNED = {
-    "nikto": "2.5.0",
-    "whatweb": "0.5.5",
-    "ffuf": "2.1.0",
-    "gobuster": "3.6.0",
+_ADAPTERS = {
+    adapter.plugin_id: adapter
+    for adapter in (
+        NiktoAdapter(),
+        WhatwebAdapter(),
+        FfufAdapter(),
+        GobusterAdapter(),
+    )
 }
 
 
@@ -56,11 +57,10 @@ def _guard() -> EgressGuard:
     )
 
 
-def _pin(monkeypatch: pytest.MonkeyPatch, module: str, adapter: object) -> None:
-    plugin_id = adapter.plugin_id  # type: ignore[attr-defined]
+def _pin_tools(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        f"sentriqon_api.scanning.adapters.{module}.toolchain_status",
-        lambda _pid: (f"/usr/bin/{plugin_id}", _PINNED[plugin_id]),
+        "sentriqon_api.scanning.adapters._recon.toolchain_status",
+        lambda pid: (f"/usr/bin/{pid}", _ADAPTERS[pid].version),
     )
 
 
@@ -68,9 +68,8 @@ def _pin(monkeypatch: pytest.MonkeyPatch, module: str, adapter: object) -> None:
 
 
 def test_nikto_argv_is_bounded_and_proxied(monkeypatch: pytest.MonkeyPatch) -> None:
-    adapter = NiktoAdapter()
-    _pin(monkeypatch, "nikto_scan", adapter)
-    argv = adapter.build_argv(
+    _pin_tools(monkeypatch)
+    argv = NiktoAdapter().build_argv(
         _job(), _guard(), "/tmp/nikto.json", proxy_url="http://127.0.0.1:43210"
     )
     assert argv[argv.index("-h") + 1] == "https://app.example.test/"
@@ -81,20 +80,22 @@ def test_nikto_argv_is_bounded_and_proxied(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_whatweb_argv_is_passive_and_proxied(monkeypatch: pytest.MonkeyPatch) -> None:
-    adapter = WhatwebAdapter()
-    _pin(monkeypatch, "whatweb_scan", adapter)
-    argv = adapter.build_argv(_job(), _guard(), "/tmp/ww.json", proxy_url="http://127.0.0.1:43210")
+    _pin_tools(monkeypatch)
+    argv = WhatwebAdapter().build_argv(
+        _job(), _guard(), "/tmp/ww.json", proxy_url="http://127.0.0.1:43210"
+    )
     assert argv[argv.index("-a") + 1] == "1"
-    assert argv[argv.index("--proxy") + 1] == "http://127.0.0.1:43210"
+    # WhatWeb --proxy parses host:port by splitting on ':', so a URL scheme
+    # would break it (host "http", port 0).
+    assert argv[argv.index("--proxy") + 1] == "127.0.0.1:43210"
     assert argv[-1] == "https://app.example.test/"
 
 
 def test_ffuf_argv_is_directory_only_with_rate_and_small_wordlist(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    adapter = FfufAdapter()
-    _pin(monkeypatch, "ffuf_scan", adapter)
-    argv = adapter.build_argv(
+    _pin_tools(monkeypatch)
+    argv = FfufAdapter().build_argv(
         _job(), _guard(), "/tmp/ffuf.json", proxy_url="http://127.0.0.1:43210"
     )
     assert argv[argv.index("-u") + 1] == "https://app.example.test/FUZZ"
@@ -104,15 +105,16 @@ def test_ffuf_argv_is_directory_only_with_rate_and_small_wordlist(
     assert argv[argv.index("-x") + 1] == "http://127.0.0.1:43210"
     words = DISCOVERY_WORDLIST.read_text(encoding="utf-8").splitlines()
     assert 1 <= len(words) <= 100
-    assert all(":" not in w for w in words)
+    assert all(":" not in word for word in words)
 
 
 def test_gobuster_argv_is_dir_mode_only_with_delay(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    adapter = GobusterAdapter()
-    _pin(monkeypatch, "gobuster_scan", adapter)
-    argv = adapter.build_argv(_job(), _guard(), "/tmp/gb.json", proxy_url="http://127.0.0.1:43210")
+    _pin_tools(monkeypatch)
+    argv = GobusterAdapter().build_argv(
+        _job(), _guard(), "/tmp/gb.json", proxy_url="http://127.0.0.1:43210"
+    )
     assert argv[1] == "dir"
     for forbidden in ("vhost", "dns", "fuzz", "s3", "dirb"):
         assert forbidden not in argv
@@ -120,6 +122,8 @@ def test_gobuster_argv_is_dir_mode_only_with_delay(
     assert argv[argv.index("--wordlist") + 1] == str(DISCOVERY_WORDLIST)
     assert argv[argv.index("--delay") + 1] == "250ms"
     assert argv[argv.index("--proxy") + 1] == "http://127.0.0.1:43210"
+    # gobuster 3.6 has no --format flag; it writes text result lines.
+    assert "--format" not in argv
 
 
 def test_discovery_adapters_refuse_out_of_scope_before_any_run() -> None:
@@ -128,14 +132,14 @@ def test_discovery_adapters_refuse_out_of_scope_before_any_run() -> None:
         hosts=("other.example.test",),
         url_prefixes=("https://other.example.test/",),
     )
-    for adapter in (NiktoAdapter(), WhatwebAdapter(), FfufAdapter(), GobusterAdapter()):
+    for adapter in _ADAPTERS.values():
         with pytest.raises(EgressDenied):
             adapter.execute(bad, guard)
 
 
 def test_discovery_adapters_refuse_missing_binary(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        "sentriqon_api.scanning.adapters.nikto_scan.toolchain_status", lambda _p: (None, None)
+        "sentriqon_api.scanning.adapters._recon.toolchain_status", lambda _p: (None, None)
     )
     with pytest.raises(AdapterUnavailable):
         NiktoAdapter().build_argv(_job(), _guard(), "/tmp/n.json")
@@ -154,6 +158,22 @@ def test_nikto_parser_reports_findings_and_drops_out_of_scope() -> None:
     assert len(findings) == 1
     assert findings[0].category == "nikto_finding"
     assert findings[0].affected_location == "https://app.example.test/admin/"
+
+
+def test_nikto_parser_takes_path_from_msg_when_url_is_empty() -> None:
+    text = (
+        '{"host":"app.example.test","vulnerabilities":['
+        '{"id":"006609","method":"GET","url":"",'
+        '"msg":"/.git/HEAD: Git HEAD file found."},'
+        '{"id":"999957","method":"GET","url":"",'
+        '"msg":"/: Missing X-Frame-Options."}]}'
+    )
+    findings = parse_nikto_json(text, "https://app.example.test/", _guard())
+    assert [f.affected_location for f in findings] == [
+        "https://app.example.test/.git/HEAD",
+        "https://app.example.test/",
+    ]
+    assert findings[0].title == "Git HEAD file found."
 
 
 def test_whatweb_parser_reports_technologies() -> None:
@@ -190,17 +210,55 @@ def test_gobuster_parser_handles_jsonl_and_drops_out_of_scope() -> None:
     assert findings[0].raw["status"] == 301
 
 
+def test_gobuster_parser_handles_text_output() -> None:
+    text = (
+        "admin                (Status: 301) [Size: 0] [--> https://app.example.test/admin/]\n"
+        "login                (Status: 200) [Size: 2]\n"
+    )
+    findings = parse_gobuster_output(text, "https://app.example.test/", _guard())
+    assert [f.affected_location for f in findings] == [
+        "https://app.example.test/admin",
+        "https://app.example.test/login",
+    ]
+    assert findings[1].raw["status"] == 200
+    assert findings[1].raw["size"] == 2
+
+
+def test_gobuster_parser_handles_real_output_with_leading_slash_and_ansi() -> None:
+    # gobuster 3.6 prints a leading slash and can prefix lines with the
+    # terminal erase sequence even when --no-color is set.
+    text = (
+        "\r\x1b[2K/admin                (Status: 301) [Size: 0] [--> /admin/]\n"
+        "\r\x1b[2K/robots.txt           (Status: 200) [Size: 14]\n"
+        "Progress: 32 / 33 (96.97%)\n"
+    )
+    findings = parse_gobuster_output(text, "https://app.example.test/", _guard())
+    assert [f.affected_location for f in findings] == [
+        "https://app.example.test/admin",
+        "https://app.example.test/robots.txt",
+    ]
+
+
+def test_nikto_parser_accepts_null_url_from_reporter() -> None:
+    text = (
+        '{"host":"app.example.test","vulnerabilities":['
+        '{"id":"999957","method":"GET","url":null,'
+        '"msg":"/: Missing X-Frame-Options."}]}'
+    )
+    findings = parse_nikto_json(text, "https://app.example.test/", _guard())
+    assert len(findings) == 1
+    assert findings[0].affected_location == "https://app.example.test/"
+
+
 # --- run path through sandbox + proxy -------------------------------------- #
 
 
 def test_discovery_adapters_run_through_sandbox_with_proxy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from sentriqon_api.scanning.sandbox import SandboxResult
-
     seen: list[tuple[list[str], dict]] = []
     texts = {
-        "nikto.pl": '{"vulnerabilities":[{"id":"1","url":"/x","msg":"Exposed"}]}',
+        "nikto": '{"vulnerabilities":[{"id":"1","url":"/x","msg":"Exposed"}]}',
         "whatweb": '[{"target":"https://app.example.test/","plugins":{"Nginx":{}}}]',
         "ffuf": '{"results":[{"url":"https://app.example.test/admin","status":200}]}',
         "gobuster": '{"Path":"/admin","Status":200}',
@@ -208,36 +266,37 @@ def test_discovery_adapters_run_through_sandbox_with_proxy(
 
     def fake_run(argv, **kwargs):  # type: ignore[no-untyped-def]
         seen.append((list(argv), kwargs))
-        tool = Path(argv[0]).name
-        if tool in {"ffuf", "gobuster"}:
-            out = argv[argv.index("-o" if tool == "ffuf" else "--output") + 1]
-        elif "-output" in argv:
+        if "-output" in argv:
             out = argv[argv.index("-output") + 1]
-            tool = "nikto.pl"
-        else:
+        elif "--log-json" in argv:
             out = argv[argv.index("--log-json") + 1]
-        Path(out).write_text(texts[tool], encoding="utf-8")
+        elif "-o" in argv:
+            out = argv[argv.index("-o") + 1]
+        else:
+            out = argv[argv.index("--output") + 1]
+        Path(out).write_text(texts[Path(argv[0]).name], encoding="utf-8")
         return SandboxResult(0, "", "", True)
 
-    for module, adapter in (
-        ("nikto_scan", NiktoAdapter()),
-        ("whatweb_scan", WhatwebAdapter()),
-        ("ffuf_scan", FfufAdapter()),
-        ("gobuster_scan", GobusterAdapter()),
-    ):
-        _pin(monkeypatch, module, adapter)
-        monkeypatch.setattr(f"sentriqon_api.scanning.adapters.{module}.run_sandboxed", fake_run)
+    _pin_tools(monkeypatch)
+    monkeypatch.setattr("sentriqon_api.scanning.adapters._recon.run_sandboxed", fake_run)
+    for adapter in _ADAPTERS.values():
         findings = adapter.execute(_job(), _guard())
         assert isinstance(findings, list)
 
     assert len(seen) == 4
     for argv, kwargs in seen:
+        tool = Path(argv[0]).name
         assert kwargs.get("allow_network") is True
         assert kwargs.get("input_path") == (
-            DISCOVERY_WORDLIST if argv[0].endswith(("ffuf", "gobuster")) else None
+            DISCOVERY_WORDLIST if tool in {"ffuf", "gobuster"} else None
         )
-        proxy_tokens = [a for a in argv if a.startswith("http://127.0.0.1:")]
-        assert proxy_tokens, argv
+        assert kwargs.get("tool_dir") is (tool in {"nikto", "whatweb"})
+        if tool == "whatweb":
+            proxy = argv[argv.index("--proxy") + 1]
+            assert proxy.startswith("127.0.0.1:") and "://" not in proxy, argv
+        else:
+            proxy_tokens = [a for a in argv if a.startswith("http://127.0.0.1:")]
+            assert proxy_tokens, argv
 
 
 def test_discovery_adapters_report_unavailable_without_binary(
@@ -245,7 +304,7 @@ def test_discovery_adapters_report_unavailable_without_binary(
 ) -> None:
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setenv("SENTRIQON_TOOLS_DIR", str(tmp_path / "no-tools"))
-    for adapter in (NiktoAdapter(), WhatwebAdapter(), FfufAdapter(), GobusterAdapter()):
+    for adapter in _ADAPTERS.values():
         health = adapter.health()
         assert health.available is False
         assert health.detail

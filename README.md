@@ -13,7 +13,7 @@
 
 - [What Sentriqon Is & Use Cases](#what-sentriqon-is--use-cases)
 - [Architecture & Safety Model](#architecture--safety-model)
-- [Features & Supported Tools (17 Adapters)](#features--supported-tools-17-adapters)
+- [Features & Supported Tools (25 Adapters)](#features--supported-tools-25-adapters)
 - [Quick Setup (PyPI)](#quick-setup-pypi)
 - [How to Use](#how-to-use)
   - [1. MCP Server (`sentriqon-mcp`)](#1-mcp-server-sentriqon-mcp)
@@ -35,7 +35,7 @@ Sentriqon is a scope-enforced security testing control plane and worker platform
 ### Primary Use Cases
 
 1. **Authorized Web & API Assessment (Lab / Staging)**  
-   Run controlled web, TLS, OpenAPI/GraphQL/Protobuf contract analysis, Schemathesis API testing, and RFC 6455 WebSocket workflow verification against explicitly verified targets through a scoped loopback proxy (`zap`, `nuclei`, `tls`, `api-inventory`, `schemathesis`, `websocket`, plus `mock-lab` for offline lab demos).
+   Run controlled web, TLS, OpenAPI/GraphQL/Protobuf contract analysis, Schemathesis API testing, RFC 6455 WebSocket workflow verification, bounded recon and directory discovery against explicitly verified targets through a scoped loopback proxy (`zap`, `nuclei`, `tls`, `api-inventory`, `schemathesis`, `websocket`, `subfinder`, `httpx`, `naabu`, `katana`, `nikto`, `whatweb`, `ffuf`, `gobuster`, plus `mock-lab` for offline lab demos).
 2. **Contract-Driven Discovery (No Blind Probing)**  
    Ingest customer-supplied OpenAPI JSON specs, GraphQL SDL schemas, `.proto` definitions, and documented WebSocket message workflows (`POST /api/v1/inventory`, `POST /api/v1/ws-contracts`) to build an auditable asset inventory and test plan without brute-force path guessing.
 3. **Offline Static Artifact & Supply-Chain Analysis**  
@@ -66,15 +66,15 @@ Four core invariants are enforced in code, not prose:
 3. **Egress Allowlist & Sandbox (`scanning/egress.py`, `scanning/sandbox.py`, `scanning/proxy.py`)**  
    - `EgressGuard` restricts network activity to approved hosts, URL prefixes, ports, and schemes (`http`, `https`, `ws`, `wss`), resolves DNS immediately before use, and blocks loopback, link-local, multicast, reserved, and cloud metadata addresses (`169.254.169.254`, `fd00:ec2::254`, `metadata.google.internal`). Private ranges require `allow_private` on a `lab`/`local` scope.
    - File-based binary tools (`trivy`, `checkov`, `semgrep`) execute under `bwrap` + `systemd-run` (1 GiB RAM cap, 500 MiB `/work` cap, 300s timeout; refuses by default if `bwrap` or `systemd-run` is missing unless `SENTRIQON_SANDBOX_BINARY_TOOLS=0` is explicitly set for dev).
-   - Network tools route exclusively through the one-shot scoped loopback proxy (`scanning/proxy.py`) with pinned DNS. Raw-socket tools (`nmap`) refuse by design (`NetworkToolBlocked`).
+   - Network tools route exclusively through the one-shot scoped loopback proxy (`scanning/proxy.py`) with pinned DNS. The proxy offers both an HTTP CONNECT listener and a SOCKS5 CONNECT listener (used by `naabu`); both apply the same `EgressGuard` check. Raw-socket tools (`nmap`) refuse by design (`NetworkToolBlocked`).
 4. **Contracts, Not Probing; Evidence Before Claims**  
    API and WebSocket adapters operate only on customer-supplied contracts. Findings require evidence, tool provenance, and confidence; evidence is redacted and SHA-256 hashed before storage. Adapters build fixed `argv` lists with `shell=False`.
 
 ---
 
-## Features & Supported Tools (17 Adapters)
+## Features & Supported Tools (25 Adapters)
 
-All 17 adapters are registered in [`apps/api/sentriqon_api/scanning/registry.py`](./apps/api/sentriqon_api/scanning/registry.py). When an external CLI binary is missing from `PATH` / `SENTRIQON_TOOLS_DIR`, `GET /api/v1/plugins` reports `available=false` and the worker records a failed `ToolRun` cleanly without crashing.
+All 25 adapters are registered in [`apps/api/sentriqon_api/scanning/registry.py`](./apps/api/sentriqon_api/scanning/registry.py). When an external CLI binary is missing from `PATH` / `SENTRIQON_TOOLS_DIR`, `GET /api/v1/plugins` reports `available=false` and the worker records a failed `ToolRun` cleanly without crashing.
 
 | Surface | `plugin_id` | Tool / Adapter | Asset Types | Capabilities & Execution Mode |
 |---|---|---|---|---|
@@ -82,6 +82,14 @@ All 17 adapters are registered in [`apps/api/sentriqon_api/scanning/registry.py`
 | **Web** | `zap` | OWASP ZAP | `web`, `api` | `passive_scan`, `bounded_active_scan`, `authenticated_scan` (external binary via scoped proxy) |
 | **Web** | `nuclei` | ProjectDiscovery Nuclei | `web`, `api` | `passive_scan`, `bounded_active_scan` (external binary via scoped proxy) |
 | **Web / TLS** | `tls` | testssl.sh | `web`, `api`, `network` | `tls_configuration` (external binary via scoped proxy) |
+| **Recon** | `subfinder` | ProjectDiscovery Subfinder | `web` | `subdomain_enumeration` (external binary via scoped proxy; passive sources outside scope are refused, only in-scope names reported) |
+| **Recon** | `httpx` | ProjectDiscovery httpx | `web`, `api` | `web_probe`, `technology_detection` (external binary via scoped proxy; binary resolved only from `SENTRIQON_TOOLS_DIR`) |
+| **Recon** | `naabu` | ProjectDiscovery Naabu | `network` | `port_scan` (external binary via SOCKS5 scoped proxy; unprivileged connect scan only, targets passed on stdin) |
+| **Recon** | `katana` | ProjectDiscovery Katana | `web` | `web_crawl`, `endpoint_discovery` (external binary via scoped proxy; fixed crawl depth 2, out-of-scope results dropped) |
+| **Discovery** | `nikto` | Nikto | `web` | `web_server_scan`, `misconfiguration_detection` (external binary via scoped proxy; tuning fixed to informational checks `123`) |
+| **Discovery** | `whatweb` | WhatWeb | `web` | `technology_fingerprint` (external binary via scoped proxy; aggression level fixed at 1) |
+| **Discovery** | `ffuf` | FFUF | `web` | `directory_discovery` (external binary via scoped proxy; bounded rate/timeout; directory-only with the bundled wordlist, no password brute force) |
+| **Discovery** | `gobuster` | Gobuster | `web` | `directory_discovery` (external binary via scoped proxy; bounded delay/timeout; `dir` mode only with the bundled wordlist, no password/vhost/DNS/fuzz modes) |
 | **API** | `api-inventory` | Sentriqon API Inventory | `api`, `web` | `api_inventory`, `schema_review` (in-process OpenAPI JSON, GraphQL SDL, `.proto`) |
 | **API** | `schemathesis` | Schemathesis | `api`, `web` | `api_schema_testing`, `bounded_active_scan` (external binary via scoped proxy) |
 | **WebSocket** | `websocket` | Sentriqon WebSocket Tester | `web`, `api` | `websocket_handshake`, `websocket_message_contract` (RFC 6455 against documented workflow) |
@@ -96,7 +104,11 @@ All 17 adapters are registered in [`apps/api/sentriqon_api/scanning/registry.py`
 | **SAST** | `semgrep` | Semgrep | `source` | `sast_pattern_scan` (sandboxed binary) |
 | **Intelligence** | `threat-intel-static` | Sentriqon Threat Context | `source`, `cloud`, `web`, `api` | `saved_threat_lookup`, `cve_context_match`, `kev_context_match`, `epss_context_signal`, `osv_context_match`, `finding_drafts` (offline saved records) |
 
-> **Pinned external tools:** Set `SENTRIQON_TOOLS_DIR=~/.local/sentriqon-tools` (or install binaries onto `PATH`) so `health()` and `GET /api/v1/plugins` detect pinned binaries (`<tools_dir>/<tool>/<version>/`).
+> **Pinned external tools:** Set `SENTRIQON_TOOLS_DIR=~/.local/sentriqon-tools` (or install binaries onto `PATH`) so `health()` and `GET /api/v1/plugins` detect pinned binaries (`<tools_dir>/<tool>/<version>/`). Pinned versions for the recon/discovery adapters (see `scanning/toolchain.py`): `subfinder` 2.6.6, `httpx` 1.6.9, `naabu` 2.3.1, `katana` 1.1.0, `nikto` 2.5.0, `whatweb` 0.5.5, `ffuf` 2.1.0, `gobuster` 3.6 (`gobuster version` prints `3.6` for the v3.6.0 release). On this host all eight are installed under `~/.local/sentriqon-tools/<tool>/<version>/` with an `INSTALL.txt` (source URL, archive SHA-256, local patch notes) and all report `available=True` through `health()`. Install and live lab-run records are in ADR-0029 (recon set) and ADR-0030 (discovery set); the flag and report-parser audit against the installed versions is in ADR-0031.
+>
+> **Discovery tool local notes:** `nikto/2.5.0/nikto.pl` has a local patch to `plugins/nikto_report_json.plugin` (`JSON::PP->new` and single-encoded `msg`; upstream 2.5.0 writes invalid JSON or exits 255). `whatweb/0.5.5/whatweb` uses `#!/usr/bin/env sh` and vendored `addressable`/`public_suffix` gems under `gems/`; WhatWeb `--proxy` takes `host:port` (the adapter strips the scheme). `gobuster` 3.6 `dir` has no `--format` flag, so the adapter parses its text lines (`path (Status: N) [Size: N]`); the `ffuf` report is JSON. `nikto` runs with fixed informational tuning `123` and `-nointeractive`; `whatweb` runs at aggression level 1.
+>
+> **Bundled discovery wordlist:** `apps/api/sentriqon_api/scanning/rules/discovery-small.txt` is a small directory/path wordlist shipped with the repo and bound read-only for `ffuf` and `gobuster`. It is never a password/credential list, and the adapters expose no mode to load another wordlist.
 
 ---
 

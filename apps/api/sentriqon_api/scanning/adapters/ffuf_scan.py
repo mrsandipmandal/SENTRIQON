@@ -9,38 +9,25 @@ scoped loopback proxy inside the sandbox.
 from __future__ import annotations
 
 import json
-import tempfile
-from pathlib import Path
 from typing import Any
 
-from sentriqon_api.config import load_settings
+from sentriqon_api.scanning.adapters._discovery import (
+    discovered_base,
+    path_finding,
+    require_wordlist,
+)
+from sentriqon_api.scanning.adapters._recon import in_scope, require_tool, run_report
 from sentriqon_api.scanning.contracts import (
     AdapterHealth,
     JobSpec,
     RawFinding,
     ScannerAdapter,
 )
-from sentriqon_api.scanning.egress import EgressDenied, EgressGuard
-from sentriqon_api.scanning.proxy import ScopedProxy
-from sentriqon_api.scanning.sandbox import run_sandboxed
-from sentriqon_api.scanning.toolchain import (
-    binary_health,
-    require_binary,
-    toolchain_status,
-)
+from sentriqon_api.scanning.egress import EgressGuard
+from sentriqon_api.scanning.toolchain import binary_health
 
-#: Bundled small directory wordlist; never a password list.
-DISCOVERY_WORDLIST = Path(__file__).resolve().parent.parent / "rules" / "discovery-small.txt"
 #: Max response statuses reported as discovered paths.
 _MATCH_CODES = "200,204,301,302,307,401,403"
-
-
-def _base_target(job: JobSpec, guard: EgressGuard) -> str:
-    if not job.url_prefixes and not job.hosts:
-        raise ValueError("FFUF requires at least one in-scope URL or host")
-    base = job.url_prefixes[0] if job.url_prefixes else f"https://{job.hosts[0]}/"
-    guard.check_url(base)
-    return base.rstrip("/") + "/"
 
 
 class FfufAdapter(ScannerAdapter):
@@ -51,6 +38,7 @@ class FfufAdapter(ScannerAdapter):
     capabilities = ("directory_discovery",)
     limitations = (
         "Runs only when ffuf is installed in the worker image.",
+        "Uses -x (HTTP proxy URL) through ScopedProxy; verified against a live lab fixture.",
         "Directory/path discovery only, with a small bundled wordlist.",
         "No password/credential brute force and no recursion.",
     )
@@ -63,14 +51,12 @@ class FfufAdapter(ScannerAdapter):
             raise ValueError("FFUF requires at least one in-scope URL or host")
         if job.max_requests_per_second < 1:
             raise ValueError("max_requests_per_second must be >= 1")
-        if not DISCOVERY_WORDLIST.is_file():
-            raise ValueError("bundled discovery wordlist is missing")
+        require_wordlist()
 
     def prepare_job(self, job: JobSpec) -> dict[str, Any]:
         return {
             "rate_limit": job.max_requests_per_second,
             "threads": max(1, job.max_concurrency),
-            "timeout_seconds": job.max_duration_seconds,
         }
 
     def build_argv(
@@ -80,15 +66,8 @@ class FfufAdapter(ScannerAdapter):
         output_path: str,
         proxy_url: str | None = None,
     ) -> list[str]:
-        self.validate_config(job)
-        base = _base_target(job, guard)
-        found_binary, found_version = toolchain_status(self.plugin_id)
-        binary = require_binary(
-            self.plugin_id,
-            "ffuf is not installed in this worker image",
-            binary=found_binary,
-            installed=found_version,
-        )
+        base = discovered_base(job, guard, "FFUF")
+        binary = require_tool(self.plugin_id, "ffuf is not installed in this worker image")
         spec = self.prepare_job(job)
         argv = [
             binary,
@@ -97,7 +76,7 @@ class FfufAdapter(ScannerAdapter):
             "-u",
             f"{base}FUZZ",
             "-w",
-            str(DISCOVERY_WORDLIST),
+            str(require_wordlist()),
             "-o",
             output_path,
             "-of",
@@ -116,28 +95,18 @@ class FfufAdapter(ScannerAdapter):
         return argv
 
     def execute(self, job: JobSpec, guard: EgressGuard) -> list[RawFinding]:
-        base = _base_target(job, guard)
-        with tempfile.TemporaryDirectory(prefix="ffuf-") as tmp:
-            tmp_path = Path(tmp)
-            report_path = str(tmp_path / "ffuf.json")
-            with ScopedProxy(guard) as proxy:
-                argv = self.build_argv(job, guard, report_path, proxy.url)
-                result = run_sandboxed(
-                    argv,
-                    tool_path=Path(argv[0]),
-                    work_dir=tmp_path,
-                    input_path=DISCOVERY_WORDLIST,
-                    timeout=job.max_duration_seconds,
-                    allow_unsandboxed=not load_settings().sandbox_binary_tools,
-                    allow_network=True,
-                )
-            if result.returncode != 0:
-                raise RuntimeError(f"tool exited {result.returncode}: {result.stderr[:500]}")
-            report = Path(report_path)
-            if not report.is_file():
-                raise RuntimeError(f"tool wrote no report: {result.stderr[:500]}")
-            text = report.read_text(encoding="utf-8", errors="replace")
-        return parse_ffuf_json(text, base, guard)
+        base = discovered_base(job, guard, "FFUF")
+        return run_report(
+            self,
+            job,
+            guard,
+            "ffuf.json",
+            lambda report_path, proxy_url: self.build_argv(
+                job, guard, report_path, proxy_url=proxy_url
+            ),
+            lambda text: parse_ffuf_json(text, base, guard),
+            input_path=require_wordlist(),
+        )
 
 
 def parse_ffuf_json(text: str, base_url: str, guard: EgressGuard) -> list[RawFinding]:
@@ -154,33 +123,21 @@ def parse_ffuf_json(text: str, base_url: str, guard: EgressGuard) -> list[RawFin
     for entry in results:
         if not isinstance(entry, dict):
             continue
-        url = str(entry.get("url", "")).strip()
+        url = str(entry.get("url") or "").strip()
         if not url:
-            word = ""
             inp = entry.get("input")
-            if isinstance(inp, dict):
-                word = str(inp.get("FUZZ", "")).strip()
+            word = str(inp.get("FUZZ", "")).strip() if isinstance(inp, dict) else ""
             if word:
                 url = base_url + word.lstrip("/")
-        if not url.startswith(("http://", "https://")):
+        if not url.startswith(("http://", "https://")) or not in_scope(guard, url):
             continue
-        try:
-            guard.check_url(url)
-        except EgressDenied:
-            continue
-        status = entry.get("status")
-        length = entry.get("length")
         findings.append(
-            RawFinding(
-                title=f"Discovered path {url} (status {status})",
-                category="web_discovered_path",
-                severity="info",
-                confidence="high",
-                affected_location=url,
-                description=(f"FFUF found {url} with HTTP status {status} and length {length}."),
-                standard_refs=["ISO27001-A.8.20"],
-                evidence=f"GET {url} status={status} length={length}"[:500],
-                raw={"url": url, "status": status, "length": length},
+            path_finding(
+                url=url,
+                status=entry.get("status"),
+                detail_label="length",
+                detail_value=entry.get("length"),
+                tool_name="FFUF",
             )
         )
     return findings
