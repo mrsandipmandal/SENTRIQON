@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Install every pinned tool in TOOLCHAIN into the SENTRIQON_TOOLS_DIR layout.
 
+The manifest covers all 16 tools in TOOLCHAIN: the eight recon/discovery
+tools plus tls, nmap, schemathesis, trivy, checkov, semgrep, zap, and nuclei.
 Each tool is downloaded from its recorded upstream source, checked against the
 recorded SHA-256 where an archive is used, installed under
 ``<tools_dir>/<tool>/<version>/`` (ADR-0016 layout), patched where needed,
