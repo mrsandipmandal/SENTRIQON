@@ -18,7 +18,7 @@ _EXPECTED_HASHES = {
     "tls": "1c4bb10185a67592164eb870c717b8bdd03f290c8d68f9a8c658335ff5ac8b91",
     "nmap": "e14ab530e47b5afd88f1c8a2bac7f89cd8fe6b478e22d255c5b9bddb7a1c5778",
     "schemathesis": "d8739f38c0d5a503301598fe16d65c1d92b4dbe393f49bc5208f6945dce0b378",
-    "trivy": "eb79a4da633be9c22ce8e9c73a78c0f57ffb077fb92cb1968aaf9c686a20c549",
+    "trivy": "4ea9a0de95f1a41f618768e769b5379991f08173aa44a9597308a75128446d8b",
     "checkov": "7c22d7717e62a7038c375f82892a7c81eebf217884d330aa8c6585256aa39eea",
     "semgrep": "81f7bd39917f7f9019ebba15bab0c974af4fc1a9344eef328f3f9af12653de35",
     "zap": "6410e196baab458a9204e29aafb5745fca003a2a6c0386f2c6e5c04b67621fa7",
@@ -54,6 +54,17 @@ def test_manifest_matches_toolchain_versions_and_hashes() -> None:
         assert tool.archive_sha256 == _EXPECTED_HASHES[name], name
         assert re.fullmatch(r"[0-9a-f]{64}", tool.archive_sha256), name
         assert tool.source.startswith("https://"), name
+
+
+def test_trivy_uses_official_ghcr_image_layer_source() -> None:
+    module = _load_installer()
+    tool = module._BY_NAME["trivy"]
+    assert tool.source == (
+        "https://ghcr.io/v2/aquasecurity/trivy/blobs/sha256:" + _EXPECTED_HASHES["trivy"]
+    )
+    assert tool.token_url == "https://ghcr.io/token?scope=repository:aquasecurity/trivy:pull"
+    assert tool.archive_member == "trivy"
+    assert any("ghcr.io/aquasecurity/trivy:0.58.0" in line for line in tool.install_lines)
 
 
 def test_nikto_reporter_patch_is_applied_and_checked(tmp_path: Path) -> None:

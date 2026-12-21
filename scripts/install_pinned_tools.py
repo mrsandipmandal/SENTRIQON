@@ -7,6 +7,9 @@ Each tool is downloaded from its recorded upstream source, checked against the
 recorded SHA-256 where an archive is used, installed under
 ``<tools_dir>/<tool>/<version>/`` (ADR-0016 layout), patched where needed,
 given an ``INSTALL.txt`` note, and checked with its version command.
+Trivy 0.58.0 comes from the official ``ghcr.io/aquasecurity/trivy:0.58.0``
+Linux amd64 image layer because the older GitHub release tarball now returns
+HTTP 404; the layer digest and binary version are checked during install.
 
 Local patches applied by this script:
 - nikto 2.5.0: ``plugins/nikto_report_json.plugin`` uses ``JSON::PP->new``
@@ -26,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -55,6 +59,7 @@ class PinnedTool:
     gems: tuple[tuple[str, str], ...] = field(default_factory=tuple)
     version_note: str = ""
     install_lines: tuple[str, ...] = field(default_factory=tuple)
+    token_url: str | None = None
 
 
 _RECON_TOOLS: tuple[PinnedTool, ...] = (
@@ -210,13 +215,19 @@ TOOLS: tuple[PinnedTool, ...] = (
     PinnedTool(
         name="trivy",
         version="0.58.0",
-        source="https://github.com/aquasecurity/trivy/releases/download/v0.58.0/trivy_0.58.0_Linux-64bit.tar.gz",
-        archive_sha256="eb79a4da633be9c22ce8e9c73a78c0f57ffb077fb92cb1968aaf9c686a20c549",
+        source="https://ghcr.io/v2/aquasecurity/trivy/blobs/sha256:4ea9a0de95f1a41f618768e769b5379991f08173aa44a9597308a75128446d8b",
+        archive_sha256="4ea9a0de95f1a41f618768e769b5379991f08173aa44a9597308a75128446d8b",
         archive_kind="tar.gz",
         entry="trivy",
         version_args=("--version",),
         layout="binary",
         archive_member="trivy",
+        token_url="https://ghcr.io/token?scope=repository:aquasecurity/trivy:pull",  # noqa: S106
+        install_lines=(
+            "(binary extracted from the official ghcr.io/aquasecurity/trivy:0.58.0 Linux amd64 "
+            "image layer; the GitHub release tarball for 0.58.0 returns HTTP 404 because old "
+            "release assets were removed)",
+        ),
     ),
     PinnedTool(
         name="checkov",
@@ -282,10 +293,19 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _download(url: str, destination: Path) -> None:
-    request = urllib.request.Request(  # noqa: S310 - fixed HTTPS URLs from the manifest
-        url, headers={"User-Agent": "sentriqon-pinned-tool-installer"}
+def _registry_bearer_token(token_url: str) -> str:
+    request = urllib.request.Request(  # noqa: S310 - fixed HTTPS URL from the manifest
+        token_url, headers={"User-Agent": "sentriqon-pinned-tool-installer"}
     )
+    with urllib.request.urlopen(request, timeout=120) as response:  # noqa: S310 - fixed HTTPS URL
+        return json.load(response)["token"]
+
+
+def _download(url: str, destination: Path, *, token_url: str | None = None) -> None:
+    headers = {"User-Agent": "sentriqon-pinned-tool-installer"}
+    if token_url is not None:
+        headers["Authorization"] = f"Bearer {_registry_bearer_token(token_url)}"
+    request = urllib.request.Request(url, headers=headers)  # noqa: S310 - fixed HTTPS URL from manifest
     with urllib.request.urlopen(request, timeout=120) as response:  # noqa: S310 - fixed HTTPS URL
         with destination.open("wb") as output:
             shutil.copyfileobj(response, output)
@@ -633,7 +653,7 @@ def install_tool(tool: PinnedTool, tools_dir: Path, *, force: bool) -> None:
             tmp_path = Path(tmp)
             archive = tmp_path / "archive"
             print(f"{tool.name}: downloading {tool.source}")
-            _download(tool.source, archive)
+            _download(tool.source, archive, token_url=tool.token_url)
             actual = _sha256(archive)
             if actual != tool.archive_sha256:
                 raise RuntimeError(
