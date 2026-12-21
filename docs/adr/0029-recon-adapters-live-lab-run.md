@@ -170,3 +170,37 @@ fixture at `192.168.1.19:18080` with scope `allow_private=True`:
    host/port at request or `CONNECT` time; redirects followed inside the
    tunnel are the tool's own business (existing `proxy.py` limitation). Output
    parsing still drops any finding outside scope.
+
+## Fresh live lab confirmation (2026-12-21)
+
+Repeated after the ADR-0031 parser audit. Health through the product path
+reported `available=True` for all four pinned binaries. The run used the same
+fixture shape at `192.168.1.19:18080` (`/` links to `/admin` and
+`/api/health`, `/admin` 401, `/api/health` 200), scope `allow_private=True`,
+the real `execute()` path, `bwrap` + 1 GiB `systemd-run` sandbox and
+`ScopedProxy`:
+
+| Adapter | Time | Result |
+|---|---|---|
+| httpx | 1.5s | 1 `recon_live_host`: `http://192.168.1.19:18080/` |
+| naabu | 2.7s | 1 `network_open_port`: `network:192.168.1.19:18080` |
+| katana | 12.0s | 3 `recon_endpoint`: `/`, `/admin`, `/api/health` |
+| subfinder | 1.5s | 0 findings |
+
+For subfinder, the run instrumented the real proxy connect check while keeping
+`ScopedProxy` enforcement active. Subfinder exited 0 with an empty report and
+made 7 `CONNECT` attempts through the proxy:
+
+```
+CONNECT api.hackertarget.com:443  refused
+CONNECT leakix.net:443            refused
+CONNECT certificatedetails.com:443 refused
+CONNECT dnsdumpster.com:443        refused
+CONNECT jonlu.ca:443               refused
+CONNECT otx.alienvault.com:443     refused
+CONNECT crt.sh:443                 refused
+```
+
+All 7 were refused because they are outside the approved scope. Passive
+sources do not work through the current scope model; widening the proxy needs
+a new owner decision and an ADR.

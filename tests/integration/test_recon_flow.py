@@ -47,25 +47,24 @@ def _guard() -> EgressGuard:
     )
 
 
-def _reports() -> dict[str, str]:
-    return {
-        "subfinder": '{"host":"app.lab.test","source":"lab-fixture"}\n',
-        "httpx": '{"url":"https://app.lab.test/","status_code":200,"title":"Lab"}\n',
-        "naabu": '{"host":"app.lab.test","port":443,"protocol":"tcp"}\n',
-        "katana": (
-            '{"request":{"method":"GET","endpoint":"https://app.lab.test/login"},'
-            '"response":{"status_code":200}}\n'
-        ),
-        "nikto": (
-            '{"vulnerabilities":[{"id":"999","method":"GET","url":"/admin/",'
-            '"msg":"Admin panel exposed"}]}'
-        ),
-        "whatweb": (
-            '[{"target":"https://app.lab.test/","plugins":{"Nginx":{"version":["1.24"]},"PHP":{}}}]'
-        ),
-        "ffuf": ('{"results":[{"url":"https://app.lab.test/admin","status":301,"length":0}]}'),
-        "gobuster": "login                (Status: 200) [Size: 2]\n",
-    }
+_REPORTS: dict[str, str] = {
+    "subfinder": '{"host":"app.lab.test","source":"lab-fixture"}\n',
+    "httpx": '{"url":"https://app.lab.test/","status_code":200,"title":"Lab"}\n',
+    "naabu": '{"host":"app.lab.test","port":443,"protocol":"tcp"}\n',
+    "katana": (
+        '{"request":{"method":"GET","endpoint":"https://app.lab.test/login"},'
+        '"response":{"status_code":200}}\n'
+    ),
+    "nikto": (
+        '{"vulnerabilities":[{"id":"999","method":"GET","url":"/admin/",'
+        '"msg":"Admin panel exposed"}]}'
+    ),
+    "whatweb": (
+        '[{"target":"https://app.lab.test/","plugins":{"Nginx":{"version":["1.24"]},"PHP":{}}}]'
+    ),
+    "ffuf": '{"results":[{"url":"https://app.lab.test/admin","status":301,"length":0}]}',
+    "gobuster": "login                (Status: 200) [Size: 2]\n",
+}
 
 
 def _output_flag(argv: list[str]) -> str:
@@ -82,7 +81,6 @@ def _fake_tools(
     seen: list[tuple[list[str], dict]] | None = None,
 ) -> None:
     """Pin the recon/discovery tools, treating ``missing`` ids as not installed."""
-    reports = _reports()
     absent = missing or set()
 
     monkeypatch.setattr(
@@ -94,7 +92,7 @@ def _fake_tools(
         if seen is not None:
             seen.append((list(argv), dict(kwargs)))
         out = _output_flag(argv)
-        Path(out).write_text(reports[Path(argv[0]).name], encoding="utf-8")
+        Path(out).write_text(_REPORTS[Path(argv[0]).name], encoding="utf-8")
         return SandboxResult(0, "", "", False)
 
     monkeypatch.setattr("sentriqon_api.scanning.adapters._recon.run_sandboxed", fake_run)
@@ -168,7 +166,21 @@ def _queue_scan(
     return scan.id
 
 
-def test_plan_api_accepts_and_returns_recon_adapters(client: TestClient) -> None:
+def _tool_runs(session: Session, scan_id: str) -> dict[str, ToolRun]:
+    return {
+        run.plugin_id: run
+        for run in session.scalars(select(ToolRun).where(ToolRun.scan_id == scan_id))
+    }
+
+
+def _scan_findings(session: Session, scan_id: str) -> list[Finding]:
+    return list(session.scalars(select(Finding).where(Finding.scan_id == scan_id)))
+
+
+@pytest.mark.parametrize("adapter_ids", [RECON_ADAPTERS, DISCOVERY_ADAPTERS])
+def test_plan_api_accepts_recon_and_discovery_adapters(
+    client: TestClient, adapter_ids: list[str]
+) -> None:
     target_id = _register_verified_target(client)
     scope_id = _create_scope(client, target_id)
 
@@ -179,12 +191,17 @@ def test_plan_api_accepts_and_returns_recon_adapters(client: TestClient) -> None
             "scope_id": scope_id,
             "profile": "safe_active",
             "environment": "lab",
-            "adapter_ids": RECON_ADAPTERS,
+            "adapter_ids": adapter_ids,
         },
     )
     assert created.status_code == 201, created.text
-    assert created.json()["adapter_ids"] == RECON_ADAPTERS
+    assert created.json()["adapter_ids"] == adapter_ids
+    assert created.json()["status"] == "awaiting_approval"
 
+
+def test_plan_api_rejects_unknown_adapter(client: TestClient) -> None:
+    target_id = _register_verified_target(client)
+    scope_id = _create_scope(client, target_id)
     bad = client.post(
         "/api/v1/scan-plans",
         json={
@@ -197,25 +214,6 @@ def test_plan_api_accepts_and_returns_recon_adapters(client: TestClient) -> None
     )
     assert bad.status_code == 400, bad.text
     assert "unknown_adapter" in bad.text
-
-
-def test_plan_api_accepts_and_returns_discovery_adapters(client: TestClient) -> None:
-    target_id = _register_verified_target(client)
-    scope_id = _create_scope(client, target_id)
-
-    created = client.post(
-        "/api/v1/scan-plans",
-        json={
-            "target_id": target_id,
-            "scope_id": scope_id,
-            "profile": "safe_active",
-            "environment": "lab",
-            "adapter_ids": DISCOVERY_ADAPTERS,
-        },
-    )
-    assert created.status_code == 201, created.text
-    assert created.json()["adapter_ids"] == DISCOVERY_ADAPTERS
-    assert created.json()["status"] == "awaiting_approval"
 
 
 def test_worker_runs_only_the_recon_adapters_selected_by_the_plan(
@@ -232,11 +230,11 @@ def test_worker_runs_only_the_recon_adapters_selected_by_the_plan(
         session.commit()
 
         assert result.status == "completed"
-        runs = list(session.scalars(select(ToolRun).where(ToolRun.scan_id == scan_id)))
-        assert {run.plugin_id for run in runs} == set(RECON_ADAPTERS)
-        assert all(run.status == "completed" for run in runs)
+        runs = _tool_runs(session, scan_id)
+        assert set(runs) == set(RECON_ADAPTERS)
+        assert all(run.status == "completed" for run in runs.values())
 
-        findings = list(session.scalars(select(Finding).where(Finding.scan_id == scan_id)))
+        findings = _scan_findings(session, scan_id)
         assert {finding.category for finding in findings} == {
             "recon_subdomain",
             "recon_live_host",
@@ -251,9 +249,10 @@ def test_missing_recon_adapter_fails_its_tool_run_and_scan_continues(
     admin: tuple[Tenant, str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """One missing recon binary fails only its ToolRun; the scan still completes."""
+    """One missing recon binary fails its ToolRun without running; the scan completes."""
     tenant, _ = admin
-    _fake_tools(monkeypatch, missing={"katana"})
+    seen: list[tuple[list[str], dict]] = []
+    _fake_tools(monkeypatch, missing={"katana"}, seen=seen)
 
     with session_factory() as session:
         scan_id = _queue_scan(session, tenant.id, RECON_ADAPTERS, idempotency_key="recon-miss")
@@ -262,23 +261,21 @@ def test_missing_recon_adapter_fails_its_tool_run_and_scan_continues(
 
         assert result.status == "completed"
 
-        runs = {
-            run.plugin_id: run
-            for run in session.scalars(select(ToolRun).where(ToolRun.scan_id == scan_id))
-        }
+        runs = _tool_runs(session, scan_id)
         assert set(runs) == set(RECON_ADAPTERS)
         assert runs["katana"].status == "failed"
         assert "not installed" in (runs["katana"].error or "")
         assert runs["katana"].finding_count == 0
-        for pid in ("subfinder", "httpx", "naabu"):
+        for pid in set(RECON_ADAPTERS) - {"katana"}:
             assert runs[pid].status == "completed"
             assert runs[pid].finding_count == 1
 
-        categories = {
-            finding.category
-            for finding in session.scalars(select(Finding).where(Finding.scan_id == scan_id))
-        }
+        categories = {finding.category for finding in _scan_findings(session, scan_id)}
         assert categories == {"recon_subdomain", "recon_live_host", "network_open_port"}
+
+    # The missing binary was refused before any sandbox run; no katana process ran.
+    ran_tools = {Path(argv[0]).name for argv, _ in seen}
+    assert ran_tools == set(RECON_ADAPTERS) - {"katana"}
 
 
 def test_worker_runs_only_the_discovery_adapters_selected_by_the_plan(
@@ -296,14 +293,11 @@ def test_worker_runs_only_the_discovery_adapters_selected_by_the_plan(
         session.commit()
 
         assert result.status == "completed"
-        runs = {
-            run.plugin_id: run
-            for run in session.scalars(select(ToolRun).where(ToolRun.scan_id == scan_id))
-        }
+        runs = _tool_runs(session, scan_id)
         assert set(runs) == set(DISCOVERY_ADAPTERS)
         assert all(run.status == "completed" for run in runs.values())
 
-        findings = list(session.scalars(select(Finding).where(Finding.scan_id == scan_id)))
+        findings = _scan_findings(session, scan_id)
         assert {finding.category for finding in findings} == {
             "nikto_finding",
             "web_technology",
@@ -315,7 +309,112 @@ def test_worker_runs_only_the_discovery_adapters_selected_by_the_plan(
         # Multi-file tools get their tree; ffuf/gobuster get the bundled wordlist.
         by_binary = {Path(argv[0]).name: (argv, kwargs) for argv, kwargs in seen}
         assert set(by_binary) == set(DISCOVERY_ADAPTERS)
-        assert by_binary["nikto"][1].get("tool_dir") is True
-        assert by_binary["whatweb"][1].get("tool_dir") is True
+        for tool in ("nikto", "whatweb"):
+            assert by_binary[tool][1].get("tool_dir") is True
         for tool in ("ffuf", "gobuster"):
             assert by_binary[tool][1].get("input_path") == DISCOVERY_WORDLIST
+
+
+def test_api_queued_discovery_scan_worker_stores_findings_and_tool_runs(
+    client: TestClient,
+    session_factory: sessionmaker[Session],
+    admin: tuple[Tenant, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Queue all four discovery adapters through HTTP, run worker, check stored results."""
+    tenant, _ = admin
+    seen: list[tuple[list[str], dict]] = []
+    _fake_tools(monkeypatch, seen=seen)
+
+    created = client.post(
+        "/api/v1/targets", json={"kind": "web", "value": "https://app.lab.test"}
+    )
+    assert created.status_code == 201, created.text
+    target = created.json()
+    verified = client.post(
+        f"/api/v1/targets/{target['id']}/verify",
+        json={"observed_token": target["verification_token"]},
+    )
+    assert verified.status_code == 200, verified.text
+
+    scope = client.post(
+        "/api/v1/scopes",
+        json={
+            "target_id": target["id"],
+            "hosts": ["app.lab.test"],
+            "url_prefixes": ["https://app.lab.test/"],
+            "ports": [443],
+            "environment": "lab",
+            "exclusions": [],
+            "allowed_test_categories": ["web"],
+            "max_requests_per_second": 2,
+            "max_concurrency": 1,
+            "max_duration_seconds": 300,
+            "expires_at": _future().isoformat(),
+        },
+    )
+    assert scope.status_code == 201, scope.text
+
+    authorization = client.post(
+        "/api/v1/authorizations",
+        json={
+            "target_id": target["id"],
+            "evidence_ref": "lab://authorization",
+            "expires_at": _future(30).isoformat(),
+        },
+    )
+    assert authorization.status_code == 201, authorization.text
+
+    plan = client.post(
+        "/api/v1/scan-plans",
+        json={
+            "target_id": target["id"],
+            "scope_id": scope.json()["id"],
+            "profile": "safe_active",
+            "environment": "lab",
+            "adapter_ids": DISCOVERY_ADAPTERS,
+        },
+    )
+    assert plan.status_code == 201, plan.text
+    assert plan.json()["adapter_ids"] == DISCOVERY_ADAPTERS
+    approval = client.post(
+        f"/api/v1/scan-plans/{plan.json()['id']}/approve",
+        json={"expires_at": _future().isoformat()},
+    )
+    assert approval.status_code == 201, approval.text
+    started = client.post(
+        "/api/v1/scans",
+        json={
+            "plan_id": plan.json()["id"],
+            "approval_id": approval.json()["id"],
+            "idempotency_key": "discovery-api-1",
+        },
+    )
+    assert started.status_code == 201, started.text
+    assert started.json()["status"] == "queued"
+    scan_id = started.json()["id"]
+
+    with session_factory() as session:
+        result = run_scan(session, tenant_id=tenant.id, scan_id=scan_id, guard=_guard())
+        session.commit()
+
+        assert result.status == "completed"
+        runs = _tool_runs(session, scan_id)
+        assert set(runs) == set(DISCOVERY_ADAPTERS)
+        for plugin_id, run in runs.items():
+            assert run.status == "completed", plugin_id
+            assert run.finding_count == 1, plugin_id
+        findings = _scan_findings(session, scan_id)
+        assert len(findings) == 4
+        assert {f.tool_provenance["plugin_id"] for f in findings} == set(DISCOVERY_ADAPTERS)
+
+    scan = client.get(f"/api/v1/scans/{scan_id}")
+    assert scan.status_code == 200, scan.text
+    assert scan.json()["status"] == "completed"
+    rows = client.get("/api/v1/findings", params={"scan_id": scan_id})
+    assert rows.status_code == 200, rows.text
+    assert len(rows.json()) == 4
+    assert {row["tool_provenance"]["plugin_id"] for row in rows.json()} == set(
+        DISCOVERY_ADAPTERS
+    )
+    assert {Path(argv[0]).name for argv, _ in seen} == set(DISCOVERY_ADAPTERS)

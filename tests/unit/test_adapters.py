@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 
 from sentriqon_api.scanning.adapters.mock_lab import MockLabAdapter
@@ -44,6 +47,24 @@ def test_registry_lists_builtin_adapters() -> None:
 
     assert {"zap", "nuclei", "tls", "mock-lab"} <= ids
     assert get_adapter("zap").plugin_id == "zap"
+
+
+def test_registry_matches_plugin_catalog() -> None:
+    root = Path(__file__).resolve().parents[2]
+    catalog = json.loads(
+        (root / "plugins" / "catalog" / "catalog.json").read_text(encoding="utf-8")
+    )
+    entries = {item["plugin_id"]: item for item in catalog["plugins"]}
+    adapters = {adapter.plugin_id: adapter for adapter in list_adapters()}
+
+    assert len(catalog["plugins"]) == len(entries)
+    assert len(adapters) == 25
+    assert set(adapters) == set(entries)
+    for plugin_id, adapter in adapters.items():
+        item = entries[plugin_id]
+        assert item["name"] == adapter.name, plugin_id
+        assert item["version"] == adapter.version, plugin_id
+        assert tuple(item["capabilities"]) == adapter.capabilities, plugin_id
 
 
 def test_zap_argv_is_an_argument_list(monkeypatch: pytest.MonkeyPatch) -> None:

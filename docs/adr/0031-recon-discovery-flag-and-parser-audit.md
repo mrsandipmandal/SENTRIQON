@@ -52,16 +52,52 @@ installed versions:
 | ffuf | JSON object: `results[]` with `input.FUZZ`, `url`, `status`, `length`, `redirectlocation` | all matched paths parsed; out-of-scope dropped |
 | gobuster | text file (no JSON format flag in 3.6): `/path (Status: N) [Size: N] [--> /redirect/]`; terminal output can also carry `\r\x1b[2K` erase prefixes even with `--no-color` | all lines parsed from the report file; ANSI/CR prefixes now ignored |
 
+## Proxy flag and transport check
+
+Re-checked against each installed tool's help and adapter argv (full proxy table in
+ADR-0029). All eight pass the proxy as an argv flag; the sandbox clears the host
+environment, so there is no environment-proxy fallback.
+
+| Tool | Flag | Value passed | Transport through `ScopedProxy` |
+|---|---|---|---|
+| subfinder | `-proxy` | `http://127.0.0.1:<port>` | HTTP proxy; HTTPS passive sources use `CONNECT` |
+| httpx | `-proxy` | `http://127.0.0.1:<port>` | HTTP proxy; `CONNECT` for HTTPS, absolute-form for HTTP |
+| naabu | `-proxy` | `127.0.0.1:<port>` | SOCKS5 only; adapter uses `proxy.socks_url`, not HTTP CONNECT |
+| katana | `-proxy` | `http://127.0.0.1:<port>` | HTTP proxy; `CONNECT` / absolute-form |
+| nikto | `-useproxy` | `http://127.0.0.1:<port>` | HTTP proxy; `CONNECT` / absolute-form |
+| whatweb | `--proxy` | `127.0.0.1:<port>` (scheme stripped) | HTTP proxy; `CONNECT` / absolute-form |
+| ffuf | `-x` | `http://127.0.0.1:<port>` | HTTP proxy; `CONNECT` / absolute-form |
+| gobuster | `--proxy` | `http://127.0.0.1:<port>` | HTTP proxy; `CONNECT` / absolute-form |
+
+Subfinder passive sources were checked live through the real proxy: 7 `CONNECT`
+attempts (`api.hackertarget.com`, `leakix.net`, `certificatedetails.com`,
+`dnsdumpster.com`, `jonlu.ca`, `otx.alienvault.com`, `crt.sh`) were all refused,
+subfinder exited 0 with an empty report, and the adapter returned 0 findings.
+Passive enumeration cannot find new names through the current scope model;
+reaching third-party sources needs a new owner decision and ADR.
+
+Proxy limitations recorded in the adapter `limitations` strings:
+
+- `ScopedProxy` checks a destination once per request or `CONNECT`.
+- Redirects followed inside a `CONNECT` tunnel are not re-checked by the proxy;
+  adapter parsers drop any finding outside scope.
+- `subfinder` external passive sources are refused; retries can use the scan timeout.
+- `naabu` uses the SOCKS5 listener, not the HTTP proxy listener.
+- `whatweb --proxy` takes `host:port`; passing a URL makes WhatWeb connect to host
+  `http` on port 0.
+
 ## Parser fixes from this audit
 
 1. `gobuster_scan.py`: strip ANSI escape sequences and `\r` from each result
    line before matching `_GOBUSTER_TEXT`. The `--output` file was already clean,
    but the tool's terminal output carries erase prefixes; the parser is now
    tolerant of both.
-2. All eight parsers now use `or` fallback for optional string fields
+2. All eight parsers use `or` fallback for optional string fields
    (`url`, `input`, `host`, `source`, `endpoint`, `method`, `target`, `path`,
-   `message`). A JSON `null` or empty value can no longer become the literal
-   string `None` in a location or host.
+   `msg`). A JSON `null` or empty value can no longer become the literal
+   string `None` in a location or host. Speculative aliases not present in the
+   installed tool output (`message`, `uri`, `osvdb`, `technologies`) were
+   removed so each parser reads only documented fields.
 
 ## Notes for the sandbox and worker
 
@@ -77,8 +113,34 @@ installed versions:
 - The local Nikto JSON reporter patch from ADR-0030 is still needed and
   present (`JSON::PP->new`, single encoding of `msg`).
 
-## Tests
+## Full live rerun after parser cleanup (2026-12-21)
 
+All eight adapters ran again through the real `execute()` path, `bwrap` + 1 GiB
+`systemd-run` sandbox and `ScopedProxy` against one local fixture on
+`192.168.1.19:18080` with scope `allow_private=True`, job ports `(18080,)` and
+rate 4. The scope allowed ports `18080` and `443` so subfinder could attempt its
+HTTPS passive-source connections and receive proxy refusals. Fixture routes:
+`/` 200 with links to `/admin` and `/api/health`, `/admin` 301 -> `/admin/`,
+`/admin/` and `/admin/index.html` 200, `/api/health` 200, `/backups` 301 ->
+`/backups/`, `/backups/` 200, `/docs` 200, `/login` 200, `/health` 200,
+`/robots.txt` 200, `/.git/HEAD` 200, `/.env` 200; other paths 404.
+
+| Adapter | Time | Result |
+|---|---|---|
+| subfinder | 1.5s | 0 findings; 7 passive-source `CONNECT` attempts refused (`api.hackertarget.com`, `leakix.net`, `certificatedetails.com`, `dnsdumpster.com`, `jonlu.ca`, `otx.alienvault.com`, `crt.sh`) |
+| httpx | 1.5s | 1 `recon_live_host`: `http://192.168.1.19:18080/` |
+| naabu | 2.7s | 1 `network_open_port`: `network:192.168.1.19:18080` |
+| katana | 13.0s | 4 `recon_endpoint`: `/`, `/api/health`, `/admin`, `/admin/`; one `burpsuite:80` proxy connection refused |
+| nikto | 7.0s | 10 `nikto_finding`: headers, `/robots.txt` entries, banner change, `/admin/`, `/admin/index.html`, `/.git/HEAD`, `/.env`; 17 metadata/link-local/out-of-scope attempts refused |
+| whatweb | 4.0s | 1 `web_technology`: `http://192.168.1.19:18080/` |
+| ffuf | 9.0s | 8 `web_discovered_path`: `/admin` (301), `/login` (200), `/docs` (200), `/robots.txt` (200), `/.git/HEAD` (200), `/.env` (200), `/backups` (301), `/health` (200) |
+| gobuster | 4.5s | 8 `web_discovered_path`: same 8 paths and statuses as ffuf |
+
+The parsers accepted every report without error. The removed speculative field
+aliases (`message`, `uri`, `osvdb`, `technologies`, `request.url`) were not needed
+by any real report.
+
+## Tests
 - `tests/unit/test_discovery_adapters.py`:
   `test_gobuster_parser_handles_real_output_with_leading_slash_and_ansi`,
   `test_nikto_parser_accepts_null_url_from_reporter`.

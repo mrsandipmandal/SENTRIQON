@@ -24,6 +24,16 @@ _ADAPTERS = {
     )
 }
 
+_REPORTS = {
+    "subfinder": '{"host":"app.example.test","source":"crtsh"}\n',
+    "httpx": '{"url":"https://app.example.test/","status_code":200}\n',
+    "naabu": '{"host":"app.example.test","port":443,"protocol":"tcp"}\n',
+    "katana": (
+        '{"request":{"method":"GET","endpoint":"https://app.example.test/"},'
+        '"response":{"status_code":200}}\n'
+    ),
+}
+
 
 def _job(**overrides) -> JobSpec:  # type: ignore[no-untyped-def]
     base = dict(
@@ -130,12 +140,15 @@ def test_naabu_rejects_broad_cidr_before_any_run() -> None:
         NaabuAdapter().build_argv(_job(hosts=("0.0.0.0/0",)), _guard(), "/tmp/n.jsonl")
 
 
-def test_recon_adapters_refuse_missing_binary(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("plugin_id", sorted(_ADAPTERS))
+def test_recon_adapters_refuse_missing_binary(
+    monkeypatch: pytest.MonkeyPatch, plugin_id: str
+) -> None:
     monkeypatch.setattr(
         "sentriqon_api.scanning.adapters._recon.toolchain_status", lambda _p: (None, None)
     )
     with pytest.raises(AdapterUnavailable):
-        SubfinderAdapter().build_argv(_job(), _guard(), "/tmp/sf.jsonl")
+        _ADAPTERS[plugin_id].build_argv(_job(), _guard(), "/tmp/recon.out")
 
 
 # --- parsers --------------------------------------------------------------- #
@@ -194,13 +207,7 @@ def test_naabu_parser_accepts_ip_only_real_output() -> None:
         '{"ip":"93.184.216.34","timestamp":"2026-12-21T06:38:37Z",'
         '"port":443,"protocol":"tcp","tls":false}\n'
     )
-    guard = EgressGuard(
-        allowed_hosts=frozenset({"93.184.216.34"}),
-        url_prefixes=(),
-        allowed_ports=frozenset({443}),
-        resolver=lambda _h: ["93.184.216.34"],
-    )
-    findings = parse_naabu_jsonl(text, guard)
+    findings = parse_naabu_jsonl(text, _guard(hosts=("93.184.216.34",)))
     assert len(findings) == 1
     assert findings[0].affected_location == "network:93.184.216.34:443"
 
@@ -226,29 +233,22 @@ def test_katana_parser_drops_out_of_scope_endpoints() -> None:
 
 def test_recon_adapters_run_through_sandbox_with_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[tuple[list[str], dict]] = []
-    texts = {
-        "subfinder": '{"host":"app.example.test","source":"crtsh"}\n',
-        "httpx": '{"url":"https://app.example.test/","status_code":200}\n',
-        "naabu": '{"host":"app.example.test","port":443,"protocol":"tcp"}\n',
-        "katana": '{"request":{"method":"GET","endpoint":"https://app.example.test/"},'
-        '"response":{"status_code":200}}\n',
-    }
 
     def fake_run(argv, **kwargs):  # type: ignore[no-untyped-def]
         seen.append((list(argv), kwargs))
         out = argv[argv.index("-o") + 1]
-        Path(out).write_text(texts[Path(argv[0]).name], encoding="utf-8")
+        Path(out).write_text(_REPORTS[Path(argv[0]).name], encoding="utf-8")
         return SandboxResult(0, "", "", True)
 
     _pin_tools(monkeypatch)
     monkeypatch.setattr("sentriqon_api.scanning.adapters._recon.run_sandboxed", fake_run)
-    for pid, adapter in _ADAPTERS.items():
-        assert pid == adapter.plugin_id
+    for adapter in _ADAPTERS.values():
         findings = adapter.execute(_job(), _guard())
         assert isinstance(findings, list)
 
     assert len(seen) == 4
     for argv, kwargs in seen:
+        assert kwargs.get("allow_network") is True
         proxy = argv[argv.index("-proxy") + 1]
         if Path(argv[0]).name == "naabu":
             # naabu takes a SOCKS5 host:port and hostnames on stdin.

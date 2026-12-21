@@ -28,6 +28,13 @@ _ADAPTERS = {
     )
 }
 
+_REPORTS = {
+    "nikto": '{"vulnerabilities":[{"id":"1","url":"/x","msg":"Exposed"}]}',
+    "whatweb": '[{"target":"https://app.example.test/","plugins":{"Nginx":{}}}]',
+    "ffuf": '{"results":[{"url":"https://app.example.test/admin","status":200}]}',
+    "gobuster": '{"Path":"/admin","Status":200}',
+}
+
 
 def _job(**overrides) -> JobSpec:  # type: ignore[no-untyped-def]
     base = dict(
@@ -137,12 +144,15 @@ def test_discovery_adapters_refuse_out_of_scope_before_any_run() -> None:
             adapter.execute(bad, guard)
 
 
-def test_discovery_adapters_refuse_missing_binary(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("plugin_id", sorted(_ADAPTERS))
+def test_discovery_adapters_refuse_missing_binary(
+    monkeypatch: pytest.MonkeyPatch, plugin_id: str
+) -> None:
     monkeypatch.setattr(
         "sentriqon_api.scanning.adapters._recon.toolchain_status", lambda _p: (None, None)
     )
     with pytest.raises(AdapterUnavailable):
-        NiktoAdapter().build_argv(_job(), _guard(), "/tmp/n.json")
+        _ADAPTERS[plugin_id].build_argv(_job(), _guard(), "/tmp/discovery.out")
 
 
 # --- parsers --------------------------------------------------------------- #
@@ -257,12 +267,6 @@ def test_discovery_adapters_run_through_sandbox_with_proxy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     seen: list[tuple[list[str], dict]] = []
-    texts = {
-        "nikto": '{"vulnerabilities":[{"id":"1","url":"/x","msg":"Exposed"}]}',
-        "whatweb": '[{"target":"https://app.example.test/","plugins":{"Nginx":{}}}]',
-        "ffuf": '{"results":[{"url":"https://app.example.test/admin","status":200}]}',
-        "gobuster": '{"Path":"/admin","Status":200}',
-    }
 
     def fake_run(argv, **kwargs):  # type: ignore[no-untyped-def]
         seen.append((list(argv), kwargs))
@@ -274,14 +278,14 @@ def test_discovery_adapters_run_through_sandbox_with_proxy(
             out = argv[argv.index("-o") + 1]
         else:
             out = argv[argv.index("--output") + 1]
-        Path(out).write_text(texts[Path(argv[0]).name], encoding="utf-8")
+        Path(out).write_text(_REPORTS[Path(argv[0]).name], encoding="utf-8")
         return SandboxResult(0, "", "", True)
 
     _pin_tools(monkeypatch)
     monkeypatch.setattr("sentriqon_api.scanning.adapters._recon.run_sandboxed", fake_run)
     for adapter in _ADAPTERS.values():
         findings = adapter.execute(_job(), _guard())
-        assert isinstance(findings, list)
+        assert len(findings) == 1
 
     assert len(seen) == 4
     for argv, kwargs in seen:
