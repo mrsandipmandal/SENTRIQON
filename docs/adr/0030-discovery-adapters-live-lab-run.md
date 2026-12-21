@@ -3,7 +3,7 @@
 - **Status:** Verification record. No product decision is made here.
 - **Date:** 2026-12-21
 - **Phase:** Remaining work, discovery adapter slice
-- **Spec refs:** §8.3, §9.2, §9.4, §20, ADR-0020, ADR-0029
+- **Spec refs:** §8.3, §9.2, §9.4, §20, ADR-0020, ADR-0029, ADR-0031
 
 ## Installed binaries (ADR-0016 layout)
 
@@ -33,7 +33,8 @@ Sources:
   version is `3.6`).
 
 Each tool folder has an `INSTALL.txt` with the source URL, hash and local
-patch notes.
+patch notes. The installs, SHA-256 checks and local patches are reproduced
+by `scripts/install_pinned_tools.py`.
 
 Health through the product path (`SENTRIQON_TOOLS_DIR=~/.local/sentriqon-tools`):
 
@@ -46,10 +47,10 @@ gobuster  available=True version='3.6'
 
 ## Local install fixes
 
-1. **nikto JSON reporter.** Nikto 2.5.0 ships a reporter that calls
-   `JSON->new` while loading only `JSON::PP` (exit 255), and it also escapes
-   quotes manually, encodes with JSON, then wraps the result in quotes again
-   (invalid JSON). The local install patches
+1. **nikto JSON reporter.** Nikto 2.5.0 ships a reporter with two upstream
+   bugs: it calls `JSON->new` while loading only `JSON::PP` (exit 255), and it
+   escapes quotes manually, encodes with JSON, then wraps the result in quotes
+   again (invalid JSON). The local install patches
    `plugins/nikto_report_json.plugin` to use `JSON::PP->new` once and writes
    `"msg":<encoded>` so the report is valid JSON.
 2. **whatweb wrapper.** The wrapper uses `#!/usr/bin/env sh` (not
@@ -61,9 +62,9 @@ gobuster  available=True version='3.6'
 4. **gobuster 3.6 output.** `gobuster dir` has no `--format` flag. The adapter
    omits it and parses gobuster's text result lines, while still accepting
    JSON/JSONL.
-5. **nikto parser path.** Nikto 2.5.0 JSON entries often leave `url` empty and
-   put the path at the start of `msg` (`"/.git/HEAD: Git HEAD file found."`).
-   `parse_nikto_json` now takes the path from that prefix when `url` is empty.
+5. **nikto parser path.** Nikto 2.5.0 JSON entries often leave `url` empty or
+   null and put the path at the start of `msg` (`"/.git/HEAD: Git HEAD file found."`).
+   `parse_nikto_json` takes the path from that prefix when `url` is empty or null.
 
 ## Live lab run
 
@@ -83,8 +84,8 @@ blocked. Every run used the real adapter `execute` path, sandboxed (`bwrap` +
 
 ## Fresh live lab run (2026-12-21, after the ADR-0031 parser audit)
 
-Re-installed binaries were already present under
-`~/.local/sentriqon-tools/`; health through the product path with
+The pinned binaries were present under `~/.local/sentriqon-tools/`;
+health through the product path with
 `SENTRIQON_TOOLS_DIR=~/.local/sentriqon-tools` reported:
 
 ```
@@ -116,7 +117,30 @@ for these versions were checked in ADR-0031.
 This confirms the earlier run in this ADR: the text parser for gobuster 3.6,
 the Nikto JSON reporter patch, the WhatWeb `host:port` proxy value and the
 FFUF JSON report all work through the sandbox and scoped proxy after the
-ADR-0031 parser fixes.
+ADR-0031 parser fixes. The same 11/1/8/8 results were repeated after commit
+`5777870` on the same fixture.
+
+## Re-run confirmation (2026-12-21, after the proxy limitation note)
+
+Health through the product path reported `available=True` for all four pinned
+binaries (`nikto` 2.5.0, `whatweb` 0.5.5, `ffuf` 2.1.0, `gobuster` 3.6). A
+fresh fixture on `192.168.1.19:18080` used `/admin` -> 301 `/admin/`, `/backups`
+-> 301 `/backups/`, 200 routes for `/admin/`, `/admin/index.html`, `/api/health`,
+`/backups/`, `/docs`, `/login`, `/health`, `/robots.txt`, `/.git/HEAD`, `/.env`,
+and 404 otherwise. Every adapter ran through the real `execute()` path, `bwrap`
++ 1 GiB `systemd-run` sandbox and `ScopedProxy`:
+
+| Adapter | Time | Result |
+|---|---|---|
+| nikto | 7.0s | 10 `nikto_finding` findings: missing X-Frame-Options and X-Content-Type-Options headers, `/robots.txt` entries and notice, server banner change on `OPTIONS`, `/admin/`, `/admin/index.html`, `/.git/HEAD`, `/.env` |
+| whatweb | 4.0s | 1 `web_technology` finding on `http://192.168.1.19:18080/` |
+| ffuf | 9.0s | 8 `web_discovered_path` findings: `/admin` (301), `/login` (200), `/docs` (200), `/robots.txt` (200), `/.git/HEAD` (200), `/.env` (200), `/backups` (301), `/health` (200) |
+| gobuster | 4.5s | 8 `web_discovered_path` findings: the same 8 paths and statuses as ffuf |
+
+The re-run matched the fresh run above (ffuf 8, gobuster 8, whatweb 1). Nikto
+returned 10 instead of 11 because this fixture did not emit the separate
+outdated `SimpleHTTP/0.6` banner finding; it still reported the banner change
+from `BaseHTTP/0.6 Python/3.14.4` to `BaseHTTP Python/3.15.2`.
 
 ## Proxy flags
 
