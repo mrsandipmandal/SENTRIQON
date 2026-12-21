@@ -8,14 +8,15 @@ dropped, never reported.
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from sentriqon_api.scanning.adapters._recon import (
     checked_urls,
     in_scope,
+    iter_json_lines,
     require_tool,
     run_report,
+    target_urls,
 )
 from sentriqon_api.scanning.contracts import (
     AdapterHealth,
@@ -37,8 +38,8 @@ class HttpxAdapter(ScannerAdapter):
         "Runs only when the ProjectDiscovery httpx binary is installed in the worker image.",
         "Uses -proxy (HTTP proxy URL); HTTPS targets use HTTP CONNECT and plain HTTP uses "
         "absolute-form through ScopedProxy.",
-        "Redirects followed inside the tunnel are not re-guarded by the proxy.",
-        "Probes only approved URLs/hosts; redirects outside scope stay out of scope.",
+        "Redirects followed inside a CONNECT tunnel are not re-checked by the proxy.",
+        "Probes only approved URLs/hosts; findings outside scope are dropped from parsed output.",
         "Passive/no-probe mode; no directory fuzzing or brute force.",
     )
 
@@ -53,10 +54,9 @@ class HttpxAdapter(ScannerAdapter):
 
     def prepare_job(self, job: JobSpec) -> dict[str, Any]:
         return {
-            "targets": list(job.url_prefixes) or [f"https://{host}/" for host in job.hosts],
+            "targets": target_urls(job, "httpx"),
             "rate_limit": job.max_requests_per_second,
             "threads": max(1, job.max_concurrency),
-            "timeout_seconds": job.max_duration_seconds,
         }
 
     def _targets(self, job: JobSpec, guard: EgressGuard) -> list[str]:
@@ -107,29 +107,20 @@ class HttpxAdapter(ScannerAdapter):
 
 def parse_httpx_jsonl(text: str, guard: EgressGuard) -> list[RawFinding]:
     findings: list[RawFinding] = []
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            item = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(item, dict):
-            continue
+    for item in iter_json_lines(text):
         url = str(item.get("url") or item.get("input") or "").strip()
         if not url.startswith(("http://", "https://")) or not in_scope(guard, url):
             continue
         status = item.get("status_code")
-        title = str(item.get("title", "") or "")
-        tech_raw = item.get("tech", item.get("technologies", []))
+        title = str(item.get("title") or "")
+        tech_raw = item.get("tech") or []
         if isinstance(tech_raw, str):
             tech = [tech_raw]
         elif isinstance(tech_raw, list):
             tech = [str(t) for t in tech_raw if str(t).strip()]
         else:
             tech = []
-        server = str(item.get("webserver", "") or "")
+        server = str(item.get("webserver") or "")
         detail = " ".join(
             part
             for part in (

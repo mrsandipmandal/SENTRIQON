@@ -8,14 +8,15 @@ dropped: scope never expands implicitly.
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from sentriqon_api.scanning.adapters._recon import (
     checked_urls,
     in_scope,
+    iter_json_lines,
     require_tool,
     run_report,
+    target_urls,
 )
 from sentriqon_api.scanning.contracts import (
     AdapterHealth,
@@ -38,9 +39,11 @@ class KatanaAdapter(ScannerAdapter):
     capabilities = ("web_crawl", "endpoint_discovery")
     limitations = (
         "Runs only when katana is installed in the worker image.",
-        "Uses -proxy (HTTP proxy URL) through ScopedProxy; verified against a live lab fixture.",
+        "Uses -proxy (HTTP proxy URL) through ScopedProxy (HTTP CONNECT for HTTPS, "
+        "absolute-form for HTTP); verified against a live lab fixture.",
+        "Redirects followed inside a CONNECT tunnel are not re-checked by the proxy; "
+        "findings outside scope are dropped from parsed output.",
         "Crawl depth is fixed at 2; no headless browser mode.",
-        "Discoveries outside the approved scope are dropped, never added.",
     )
 
     def health(self) -> AdapterHealth:
@@ -53,12 +56,10 @@ class KatanaAdapter(ScannerAdapter):
             raise ValueError("max_requests_per_second must be >= 1")
 
     def prepare_job(self, job: JobSpec) -> dict[str, Any]:
-        urls = list(job.url_prefixes) or [f"https://{host}/" for host in job.hosts]
         return {
-            "targets": urls,
+            "targets": target_urls(job, "Katana"),
             "rate_limit": job.max_requests_per_second,
             "concurrency": max(1, job.max_concurrency),
-            "timeout_seconds": job.max_duration_seconds,
         }
 
     def _targets(self, job: JobSpec, guard: EgressGuard) -> list[str]:
@@ -112,21 +113,12 @@ class KatanaAdapter(ScannerAdapter):
 def parse_katana_jsonl(text: str, guard: EgressGuard) -> list[RawFinding]:
     findings: list[RawFinding] = []
     seen: set[str] = set()
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            item = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(item, dict):
-            continue
+    for item in iter_json_lines(text):
         request = item.get("request") or {}
         response = item.get("response") or {}
         if not isinstance(request, dict) or not isinstance(response, dict):
             continue
-        endpoint = str(request.get("endpoint") or request.get("url") or "").strip()
+        endpoint = str(request.get("endpoint") or "").strip()
         if not endpoint.startswith(("http://", "https://")) or not in_scope(guard, endpoint):
             continue
         if endpoint in seen:
@@ -134,7 +126,7 @@ def parse_katana_jsonl(text: str, guard: EgressGuard) -> list[RawFinding]:
         seen.add(endpoint)
         method = str(request.get("method") or "GET").upper()
         status = response.get("status_code")
-        tech_raw = response.get("technologies", [])
+        tech_raw = response.get("technologies") or []
         tech = [str(t) for t in tech_raw] if isinstance(tech_raw, list) else []
         detail = " ".join(
             part

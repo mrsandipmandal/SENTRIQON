@@ -7,16 +7,21 @@ delay; the run goes through the scoped loopback proxy inside the sandbox.
 
 from __future__ import annotations
 
-import json
 import re
 from typing import Any
 
 from sentriqon_api.scanning.adapters._discovery import (
     discovered_base,
     path_finding,
+    require_discovery_job,
     require_wordlist,
 )
-from sentriqon_api.scanning.adapters._recon import in_scope, require_tool, run_report
+from sentriqon_api.scanning.adapters._recon import (
+    in_scope,
+    load_json,
+    require_tool,
+    run_report,
+)
 from sentriqon_api.scanning.contracts import (
     AdapterHealth,
     JobSpec,
@@ -36,6 +41,7 @@ class GobusterAdapter(ScannerAdapter):
     limitations = (
         "Runs only when gobuster is installed in the worker image.",
         "Uses --proxy (HTTP URL) through ScopedProxy; verified against a live lab fixture.",
+        "Proxy approves each CONNECT destination once; findings outside scope are dropped.",
         "Gobuster 3.6 dir has no --format flag; the adapter reads its text result lines "
         "(and still accepts JSON/JSONL reports).",
         "Directory discovery (dir mode) only with a small bundled wordlist.",
@@ -46,11 +52,7 @@ class GobusterAdapter(ScannerAdapter):
         return binary_health(self.plugin_id, "gobuster not found")
 
     def validate_config(self, job: JobSpec) -> None:
-        if not job.url_prefixes and not job.hosts:
-            raise ValueError("Gobuster requires at least one in-scope URL or host")
-        if job.max_requests_per_second < 1:
-            raise ValueError("max_requests_per_second must be >= 1")
-        require_wordlist()
+        require_discovery_job(job, "Gobuster")
 
     def prepare_job(self, job: JobSpec) -> dict[str, Any]:
         rps = max(1, job.max_requests_per_second)
@@ -120,10 +122,7 @@ def parse_gobuster_output(text: str, base_url: str, guard: EgressGuard) -> list[
     if not stripped:
         return []
     entries: list[Any] = []
-    try:
-        data = json.loads(stripped)
-    except json.JSONDecodeError:
-        data = None
+    data = load_json(stripped)
     if isinstance(data, list):
         entries = data
     elif isinstance(data, dict):
@@ -146,10 +145,9 @@ def parse_gobuster_output(text: str, base_url: str, guard: EgressGuard) -> list[
                     }
                 )
                 continue
-            try:
-                entries.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
+            parsed = load_json(line)
+            if isinstance(parsed, dict):
+                entries.append(parsed)
     findings: list[RawFinding] = []
     for entry in entries:
         if not isinstance(entry, dict):

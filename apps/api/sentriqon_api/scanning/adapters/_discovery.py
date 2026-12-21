@@ -18,13 +18,18 @@ def require_wordlist() -> Path:
     return DISCOVERY_WORDLIST
 
 
-def discovered_base(job: JobSpec, guard: EgressGuard, label: str) -> str:
-    """First approved URL as a guarded base ending in ``/``."""
+def require_discovery_job(job: JobSpec, label: str) -> None:
+    """Refuse a discovery job with no target, bad rate, or missing wordlist."""
     if not job.url_prefixes and not job.hosts:
         raise ValueError(f"{label} requires at least one in-scope URL or host")
     if job.max_requests_per_second < 1:
         raise ValueError("max_requests_per_second must be >= 1")
     require_wordlist()
+
+
+def discovered_base(job: JobSpec, guard: EgressGuard, label: str) -> str:
+    """First approved URL as a guarded base ending in ``/``."""
+    require_discovery_job(job, label)
     base = job.url_prefixes[0] if job.url_prefixes else f"https://{job.hosts[0]}/"
     guard.check_url(base)
     return base.rstrip("/") + "/"

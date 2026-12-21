@@ -9,17 +9,21 @@ outside the approved scope are dropped.
 from __future__ import annotations
 
 import ipaddress
-import json
 from typing import Any
 
-from sentriqon_api.scanning.adapters._recon import require_tool, run_report
+from sentriqon_api.scanning.adapters._recon import (
+    in_scope,
+    iter_json_lines,
+    require_tool,
+    run_report,
+)
 from sentriqon_api.scanning.contracts import (
     AdapterHealth,
     JobSpec,
     RawFinding,
     ScannerAdapter,
 )
-from sentriqon_api.scanning.egress import EgressDenied, EgressGuard
+from sentriqon_api.scanning.egress import EgressGuard
 from sentriqon_api.scanning.network import (
     MAX_NETWORK_ADDRESSES,
     NetworkValidationError,
@@ -69,7 +73,6 @@ class NaabuAdapter(ScannerAdapter):
         return {
             "ports": [int(p) for p in job.ports],
             "rate_limit": job.max_requests_per_second,
-            "timeout_seconds": job.max_duration_seconds,
         }
 
     def _targets(self, job: JobSpec, guard: EgressGuard) -> list[str]:
@@ -153,16 +156,7 @@ class NaabuAdapter(ScannerAdapter):
 def parse_naabu_jsonl(text: str, guard: EgressGuard) -> list[RawFinding]:
     findings: list[RawFinding] = []
     seen: set[str] = set()
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            item = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(item, dict):
-            continue
+    for item in iter_json_lines(text):
         host = str(item.get("host") or item.get("ip") or "").strip()
         port = item.get("port")
         if not host or port is None:
@@ -174,9 +168,7 @@ def parse_naabu_jsonl(text: str, guard: EgressGuard) -> list[RawFinding]:
         key = f"{host}:{port_no}"
         if key in seen:
             continue
-        try:
-            guard.check_url(f"https://{host}:{port_no}/")
-        except EgressDenied:
+        if not in_scope(guard, f"https://{host}:{port_no}/"):
             continue
         seen.add(key)
         findings.append(

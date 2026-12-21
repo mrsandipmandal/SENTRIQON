@@ -9,10 +9,14 @@ implicitly (spec §8.2).
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
-from sentriqon_api.scanning.adapters._recon import in_scope, require_tool, run_report
+from sentriqon_api.scanning.adapters._recon import (
+    in_scope,
+    iter_json_lines,
+    require_tool,
+    run_report,
+)
 from sentriqon_api.scanning.contracts import (
     AdapterHealth,
     JobSpec,
@@ -37,8 +41,9 @@ class SubfinderAdapter(ScannerAdapter):
     capabilities = ("subdomain_enumeration",)
     limitations = (
         "Runs only when subfinder is installed in the worker image.",
-        "Uses -proxy (HTTP proxy URL). Passive sources are external hosts not in scope, so "
-        "ScopedProxy refuses their CONNECT requests; subfinder usually returns 0 findings.",
+        "Uses -proxy (HTTP proxy URL) through ScopedProxy; HTTPS passive sources use CONNECT. "
+        "Those sources are external hosts not in scope, so ScopedProxy refuses their CONNECT "
+        "requests and subfinder exits 0 with 0 findings.",
         "Retries against refused sources can consume the scan timeout; no passive source is "
         "reachable without a new scope/ADR decision.",
         "Only hostnames already in the approved scope are reported; new names never expand scope.",
@@ -50,9 +55,8 @@ class SubfinderAdapter(ScannerAdapter):
     def validate_config(self, job: JobSpec) -> None:
         if not job.hosts:
             raise ValueError("Subfinder requires at least one in-scope domain or host")
-        for host in job.hosts:
-            if "/" in host:
-                raise ValueError("Subfinder accepts hostnames, not CIDR ranges")
+        if any("/" in host for host in job.hosts):
+            raise ValueError("Subfinder accepts hostnames, not CIDR ranges")
 
     def prepare_job(self, job: JobSpec) -> dict[str, Any]:
         return {"hosts": list(job.hosts)}
@@ -98,16 +102,7 @@ class SubfinderAdapter(ScannerAdapter):
 def parse_subfinder_jsonl(text: str, guard: EgressGuard) -> list[RawFinding]:
     findings: list[RawFinding] = []
     seen: set[str] = set()
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            item = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(item, dict):
-            continue
+    for item in iter_json_lines(text):
         host = str(item.get("host") or "").strip().lower().rstrip(".")
         if not host or host in seen or not _in_scope(guard, host):
             continue

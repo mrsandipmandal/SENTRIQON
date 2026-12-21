@@ -7,12 +7,12 @@ disclosure) and the run is capped by the job duration.
 
 from __future__ import annotations
 
-import json
 from typing import Any
 from urllib.parse import urlsplit
 
 from sentriqon_api.scanning.adapters._recon import (
     in_scope,
+    load_json,
     require_tool,
     run_report,
     target_urls,
@@ -41,10 +41,12 @@ class NiktoAdapter(ScannerAdapter):
     limitations = (
         "Runs only when nikto is installed in the worker image.",
         "Uses -useproxy http://host:port through ScopedProxy (HTTP CONNECT/absolute-form).",
-        "Nikto 2.5.0 JSON reporter calls JSON->new while loading only JSON::PP; the local install "
-        "patches that line (see nikto INSTALL.txt) or -Format json fails with exit 255.",
+        "Nikto 2.5.0 JSON reporter has two upstream bugs: JSON->new with only JSON::PP "
+        "loaded (exit 255) and a double-encoded msg (invalid JSON); the local install patches "
+        "both (see nikto INSTALL.txt).",
         "Tuning is fixed to informational checks (123); no DoS checks.",
-        "Scans only the approved URL; redirects outside scope are refused by the proxy.",
+        "Scans only the approved URL; redirects inside a CONNECT tunnel are not re-checked, "
+        "but findings outside scope are dropped.",
     )
 
     def health(self) -> AdapterHealth:
@@ -107,30 +109,19 @@ class NiktoAdapter(ScannerAdapter):
 
 
 def parse_nikto_json(text: str, base_url: str, guard: EgressGuard) -> list[RawFinding]:
-    if not text.strip():
-        return []
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError:
-        return []
-    items: list[Any] = []
+    data = load_json(text)
     if isinstance(data, list):
-        items = data
-    elif isinstance(data, dict):
-        if isinstance(data.get("vulnerabilities"), list):
-            items = data["vulnerabilities"]
-        elif isinstance(data.get("nikto"), dict):
-            nested = data["nikto"]
-            if isinstance(nested.get("vulnerabilities"), list):
-                items = nested["vulnerabilities"]
-            elif isinstance(nested.get("items"), list):
-                items = nested["items"]
+        items: list[Any] = data
+    elif isinstance(data, dict) and isinstance(data.get("vulnerabilities"), list):
+        items = data["vulnerabilities"]
+    else:
+        return []
     findings: list[RawFinding] = []
     for entry in items:
         if not isinstance(entry, dict):
             continue
-        msg = str(entry.get("msg") or entry.get("message") or "").strip()
-        path = str(entry.get("url") or entry.get("uri") or "").strip()
+        msg = str(entry.get("msg") or "").strip()
+        path = str(entry.get("url") or "").strip()
         # Nikto 2.5.0 often leaves url empty and puts the path at the start
         # of msg, e.g. "/.git/HEAD: Git HEAD file found.".
         if not path:
@@ -143,8 +134,8 @@ def parse_nikto_json(text: str, base_url: str, guard: EgressGuard) -> list[RawFi
         location = path if path.startswith(("http://", "https://")) else _join(base_url, path)
         if not in_scope(guard, location):
             continue
-        ident = str(entry.get("id", entry.get("osvdb", ""))).strip()
-        method = str(entry.get("method", "GET")).upper()
+        ident = str(entry.get("id") or "").strip()
+        method = str(entry.get("method") or "GET").upper()
         evidence = f"{method} {location} {msg}".strip()[:500]
         findings.append(
             RawFinding(

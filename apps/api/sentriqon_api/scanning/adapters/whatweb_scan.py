@@ -6,12 +6,12 @@ through the scoped loopback proxy inside the sandbox.
 
 from __future__ import annotations
 
-import json
 from typing import Any
 from urllib.parse import urlsplit
 
 from sentriqon_api.scanning.adapters._recon import (
     in_scope,
+    load_json,
     require_tool,
     run_report,
     target_urls,
@@ -36,6 +36,8 @@ class WhatwebAdapter(ScannerAdapter):
         "Runs only when whatweb is installed in the worker image.",
         "WhatWeb --proxy accepts host:port only (no scheme); the adapter strips http:// from "
         "ScopedProxy's URL. Passing a URL made WhatWeb connect to host 'http' on port 0.",
+        "Redirects inside a CONNECT tunnel are not re-checked by the proxy; findings outside "
+        "scope are dropped from parsed output.",
         "Aggression level is fixed at 1 (passive).",
         "Fingerprints only the approved URL through the scoped proxy.",
     )
@@ -104,12 +106,7 @@ class WhatwebAdapter(ScannerAdapter):
 
 
 def parse_whatweb_json(text: str, guard: EgressGuard) -> list[RawFinding]:
-    if not text.strip():
-        return []
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError:
-        return []
+    data = load_json(text)
     if isinstance(data, dict):
         data = [data]
     if not isinstance(data, list):

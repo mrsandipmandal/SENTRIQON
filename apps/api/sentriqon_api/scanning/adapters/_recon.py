@@ -7,9 +7,11 @@ only reach the target through the one-shot loopback ``ScopedProxy``.
 
 from __future__ import annotations
 
+import json
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 from sentriqon_api.config import load_settings
 from sentriqon_api.scanning.contracts import JobSpec, RawFinding, ScannerAdapter
@@ -55,6 +57,22 @@ def in_scope(guard: EgressGuard, url: str) -> bool:
     except EgressDenied:
         return False
     return True
+
+
+def load_json(text: str) -> Any:
+    """Parse one JSON document; return None on empty or invalid text."""
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return None
+
+
+def iter_json_lines(text: str) -> Iterator[dict[str, Any]]:
+    """Yield dict objects from JSONL; skip blank and invalid lines."""
+    for line in text.splitlines():
+        item = load_json(line)
+        if isinstance(item, dict):
+            yield item
 
 
 def run_report(
