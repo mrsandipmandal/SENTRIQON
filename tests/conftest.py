@@ -22,6 +22,12 @@ from sentriqon_api.services.identity import (
 )
 
 
+@pytest.fixture(autouse=True)
+def isolate_tools_dir(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ignore any SENTRIQON_TOOLS_DIR exported on the host."""
+    monkeypatch.delenv("SENTRIQON_TOOLS_DIR", raising=False)
+
+
 @pytest.fixture()
 def session_factory() -> Iterator[sessionmaker[Session]]:
     engine = make_engine("sqlite://")
