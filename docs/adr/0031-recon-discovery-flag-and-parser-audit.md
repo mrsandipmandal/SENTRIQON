@@ -134,6 +134,14 @@ second server receives no request, and the adapter returns one in-scope finding 
 status 403. The test skips when `bwrap`, `systemd-run` or the pinned `httpx` binary is
 absent.
 
+A third live test, `test_real_ffuf_run_refuses_out_of_scope_redirect_destination`
+in the same file, does the same with the real installed `ffuf` 2.1.0 binary and
+the bundled discovery wordlist. The test adds ffuf's documented `-r` flag to the
+real argv so ffuf follows each 302. The proxy refuses `other.example.test:<port>`
+with a logged `host_not_in_scope` refusal, the second server receives no request,
+and the adapter keeps the in-scope discovered paths with status 403. The test
+skips when `bwrap`, `systemd-run` or the pinned `ffuf` binary is absent.
+
 ## Parser fixes from this audit
 
 1. `gobuster_scan.py`: strip ANSI escape sequences and `\r` from each result
@@ -203,7 +211,8 @@ by any real report.
 - `tests/integration/test_proxy_redirect_refusal.py`:
   `test_proxy_refuses_redirect_to_out_of_scope_host`.
 - `tests/integration/test_recon_redirect_refusal.py`:
-  `test_real_httpx_run_refuses_out_of_scope_redirect_destination`.
+  `test_real_httpx_run_refuses_out_of_scope_redirect_destination`,
+  `test_real_ffuf_run_refuses_out_of_scope_redirect_destination`.
 - The kept-finding tests also cover in-scope relative targets (finding kept, no
   out-of-scope record) and a protocol-relative target resolved before the check.
 - Existing parser/argv tests still cover the other output shapes.
