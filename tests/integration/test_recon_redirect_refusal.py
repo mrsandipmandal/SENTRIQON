@@ -100,7 +100,7 @@ class _RedirectFollowingHttpxAdapter(HttpxAdapter):
         return [argv[0], "-fr", *argv[1:]]
 
 
-def _require_real_httpx(monkeypatch: pytest.MonkeyPatch) -> str:
+def _require_real_httpx(monkeypatch: pytest.MonkeyPatch) -> None:
     if shutil.which("bwrap") is None or shutil.which("systemd-run") is None:
         pytest.skip("sandbox (bwrap + systemd-run) not available on this host")
     tools_dir = os.environ.get("SENTRIQON_TOOLS_DIR") or str(
@@ -108,10 +108,8 @@ def _require_real_httpx(monkeypatch: pytest.MonkeyPatch) -> str:
     )
     monkeypatch.setenv("SENTRIQON_TOOLS_DIR", tools_dir)
     monkeypatch.setenv("SENTRIQON_SANDBOX_BINARY_TOOLS", "1")
-    binary = resolve_tool_binary("httpx")
-    if binary is None:
+    if resolve_tool_binary("httpx") is None:
         pytest.skip("pinned httpx binary is not installed")
-    return binary
 
 
 def test_real_httpx_run_refuses_out_of_scope_redirect_destination(
