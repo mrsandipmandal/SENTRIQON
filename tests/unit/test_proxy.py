@@ -164,7 +164,7 @@ def test_socks_proxy_refuses_out_of_scope_host() -> None:
         sock.close()
 
 
-def test_proxy_audit_logs_refused_destination(caplog: pytest.LogCaptureFixture) -> None:
+def test_proxy_logs_refused_destination(caplog: pytest.LogCaptureFixture) -> None:
     import logging
 
     guard = _guard(("127.0.0.1",), (443,))
@@ -180,20 +180,7 @@ def test_proxy_audit_logs_refused_destination(caplog: pytest.LogCaptureFixture) 
     )
 
 
-def test_proxy_audit_sink_receives_refused_destination() -> None:
-    events: list[dict[str, str]] = []
-    guard = _guard(("127.0.0.1",), (443,))
-    with ScopedProxy(guard, audit_log=events) as proxy:
-        sock, head = _connect("127.0.0.1", proxy.port, "other.example.test:443")
-        assert b"403" in head.split(b"\r\n")[0]
-        sock.close()
-    assert events
-    assert events[0]["event"] == "destination_refused"
-    assert events[0]["destination"] == "other.example.test:443"
-    assert events[0]["reason"] == "host_not_in_scope"
-
-
-def test_socks_proxy_audit_logs_refused_destination(caplog: pytest.LogCaptureFixture) -> None:
+def test_socks_proxy_logs_refused_destination(caplog: pytest.LogCaptureFixture) -> None:
     import logging
 
     guard = _guard(("127.0.0.1",), (443,))

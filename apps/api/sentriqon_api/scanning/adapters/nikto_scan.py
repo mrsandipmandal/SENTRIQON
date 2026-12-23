@@ -13,8 +13,6 @@ from urllib.parse import urlsplit
 from sentriqon_api.scanning.adapters._recon import (
     in_scope,
     load_json,
-    redirect_in_scope,
-    redirect_value,
     require_tool,
     run_report,
     target_urls,
@@ -48,7 +46,7 @@ class NiktoAdapter(ScannerAdapter):
         "both (see nikto INSTALL.txt).",
         "Tuning is fixed to informational checks (123); no DoS checks.",
         "Scans only the approved URL; redirects inside a CONNECT tunnel are not re-checked, "
-        "but findings outside scope are dropped.",
+        "but findings outside scope are dropped; the report has no documented redirect field.",
     )
 
     def health(self) -> AdapterHealth:
@@ -135,8 +133,6 @@ def parse_nikto_json(text: str, base_url: str, guard: EgressGuard) -> list[RawFi
             path = "/"
         location = path if path.startswith(("http://", "https://")) else _join(base_url, path)
         if not in_scope(guard, location):
-            continue
-        if not redirect_in_scope(guard, location, redirect_value(entry)):
             continue
         ident = str(entry.get("id") or "").strip()
         method = str(entry.get("method") or "GET").upper()

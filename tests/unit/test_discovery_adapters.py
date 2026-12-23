@@ -315,35 +315,65 @@ def test_discovery_adapters_report_unavailable_without_binary(
         assert health.detail
 
 
-def test_ffuf_parser_drops_out_of_scope_redirect_target() -> None:
+def test_ffuf_parser_keeps_finding_and_records_out_of_scope_redirect_target() -> None:
     text = (
         '{"results":['
         '{"url":"https://app.example.test/admin","status":301,"length":0,'
-        '"redirectlocation":"https://other.example.test/admin/"}]}'
+        '"redirectlocation":"https://other.example.test/admin/"},'
+        '{"url":"https://app.example.test/docs","status":301,"length":0,'
+        '"redirectlocation":"/docs/"},'
+        '{"url":"https://app.example.test/guess","status":301,"length":0,'
+        '"redirect":"https://other.example.test/guess/"}]}'
     )
     findings = parse_ffuf_json(text, "https://app.example.test/", _guard())
-    assert findings == []
+    assert [f.affected_location for f in findings] == [
+        "https://app.example.test/admin",
+        "https://app.example.test/docs",
+        "https://app.example.test/guess",
+    ]
+    assert findings[0].raw["out_of_scope_redirect"] == "https://other.example.test/admin/"
+    assert "https://other.example.test/admin/" in findings[0].evidence
+    # An in-scope relative redirect target is not recorded as out of scope.
+    assert "out_of_scope_redirect" not in findings[1].raw
+    # An undocumented redirect field name is ignored.
+    assert "out_of_scope_redirect" not in findings[2].raw
 
 
-def test_gobuster_parser_drops_out_of_scope_redirect_target() -> None:
-    text = "admin (Status: 301) [Size: 0] [--> https://other.example.test/admin/]\n"
+def test_gobuster_parser_keeps_finding_and_records_out_of_scope_redirect_target() -> None:
+    text = (
+        "admin (Status: 301) [Size: 0] [--> https://other.example.test/admin/]\n"
+        "login (Status: 301) [Size: 0] [--> //other.example.test/login/]\n"
+        "docs (Status: 301) [Size: 0] [--> /docs/]\n"
+    )
     findings = parse_gobuster_output(text, "https://app.example.test/", _guard())
-    assert findings == []
+    assert [f.affected_location for f in findings] == [
+        "https://app.example.test/admin",
+        "https://app.example.test/login",
+        "https://app.example.test/docs",
+    ]
+    assert findings[0].raw["out_of_scope_redirect"] == "https://other.example.test/admin/"
+    assert "https://other.example.test/admin/" in findings[0].evidence
+    # Protocol-relative targets resolve against the finding URL before the check.
+    assert findings[1].raw["out_of_scope_redirect"] == "https://other.example.test/login/"
+    # An in-scope relative target is not recorded as an out-of-scope redirect.
+    assert "out_of_scope_redirect" not in findings[2].raw
 
 
-def test_whatweb_parser_drops_out_of_scope_redirect_target() -> None:
+def test_whatweb_parser_ignores_undocumented_redirect_field() -> None:
     text = (
         '[{"target":"https://app.example.test/","redirect":"https://other.example.test/",'
         '"plugins":{"Nginx":{"version":["1.24"]}}}]'
     )
     findings = parse_whatweb_json(text, _guard())
-    assert findings == []
+    assert len(findings) == 1
+    assert "out_of_scope_redirect" not in findings[0].raw
 
 
-def test_nikto_parser_drops_out_of_scope_redirect_target() -> None:
+def test_nikto_parser_ignores_undocumented_redirect_field() -> None:
     text = (
         '{"vulnerabilities":[{"id":"1","method":"GET","url":"/admin/",'
         '"msg":"Admin panel exposed","redirect":"https://other.example.test/x"}]}'
     )
     findings = parse_nikto_json(text, "https://app.example.test/", _guard())
-    assert findings == []
+    assert len(findings) == 1
+    assert "out_of_scope_redirect" not in findings[0].raw

@@ -19,8 +19,7 @@ from sentriqon_api.scanning.adapters._discovery import (
 from sentriqon_api.scanning.adapters._recon import (
     in_scope,
     load_json,
-    redirect_in_scope,
-    redirect_value,
+    out_of_scope_redirect,
     require_tool,
     run_report,
 )
@@ -46,7 +45,9 @@ class FfufAdapter(ScannerAdapter):
     limitations = (
         "Runs only when ffuf is installed in the worker image.",
         "Uses -x (HTTP proxy URL) through ScopedProxy; verified against a live lab fixture.",
-        "Proxy approves each CONNECT destination once; findings outside scope are dropped.",
+        "Proxy approves each CONNECT destination once; findings outside scope are dropped; "
+        "reads only the documented results[].redirectlocation field and records an "
+        "out-of-scope redirect target on the kept finding, not followed.",
         "Directory/path discovery only, with a small bundled wordlist.",
         "No password/credential brute force and no recursion.",
     )
@@ -130,8 +131,7 @@ def parse_ffuf_json(text: str, base_url: str, guard: EgressGuard) -> list[RawFin
                 url = base_url + word.lstrip("/")
         if not url.startswith(("http://", "https://")) or not in_scope(guard, url):
             continue
-        if not redirect_in_scope(guard, url, redirect_value(entry)):
-            continue
+        redirect = out_of_scope_redirect(guard, url, entry.get("redirectlocation"))
         findings.append(
             path_finding(
                 url=url,
@@ -139,6 +139,7 @@ def parse_ffuf_json(text: str, base_url: str, guard: EgressGuard) -> list[RawFin
                 detail_label="length",
                 detail_value=entry.get("length"),
                 tool_name="FFUF",
+                redirect_target=redirect,
             )
         )
     return findings

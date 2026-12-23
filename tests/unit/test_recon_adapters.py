@@ -270,20 +270,50 @@ def test_recon_adapters_report_unavailable_without_binary(
         assert health.detail
 
 
-def test_httpx_parser_drops_out_of_scope_redirect_target() -> None:
+def test_httpx_parser_keeps_finding_and_records_out_of_scope_redirect_target() -> None:
     text = (
-        '{"url":"https://app.example.test/","status_code":200,'
-        '"final_url":"https://other.example.test/"}\n'
+        '{"url":"https://app.example.test/","status_code":302,'
+        '"location":"https://other.example.test/"}\n'
+        '{"url":"https://app.example.test/docs","status_code":302,'
+        '"location":"/docs/"}\n'
+        '{"url":"https://app.example.test/guess","status_code":302,'
+        '"redirect":"https://other.example.test/guess/"}\n'
     )
     findings = parse_httpx_jsonl(text, _guard())
-    assert findings == []
+    assert [f.affected_location for f in findings] == [
+        "https://app.example.test/",
+        "https://app.example.test/docs",
+        "https://app.example.test/guess",
+    ]
+    assert findings[0].raw["out_of_scope_redirect"] == "https://other.example.test/"
+    assert "https://other.example.test/" in findings[0].evidence
+    # An in-scope relative redirect target is not recorded as out of scope.
+    assert "out_of_scope_redirect" not in findings[1].raw
+    # An undocumented redirect field name is ignored.
+    assert "out_of_scope_redirect" not in findings[2].raw
 
 
-def test_katana_parser_drops_out_of_scope_redirect_target() -> None:
+def test_katana_parser_keeps_finding_and_records_out_of_scope_redirect_target() -> None:
     text = (
-        '{"request":{"method":"GET","endpoint":"https://app.example.test/admin",'
-        '"redirect":"https://other.example.test/x"},'
-        '"response":{"status_code":200}}\n'
+        '{"request":{"method":"GET","endpoint":"https://app.example.test/admin"},'
+        '"response":{"status_code":302,"headers":'
+        '{"location":"https://other.example.test/x"}}}\n'
+        '{"request":{"method":"GET","endpoint":"https://app.example.test/docs"},'
+        '"response":{"status_code":302,"headers":{"location":"/docs/"}}}\n'
+        '{"request":{"method":"GET","endpoint":"https://app.example.test/dup"},'
+        '"response":{"status_code":302,"headers":{"Location":"https://other.example.test/dup"}}}\n'
+        '{"request":{"method":"GET","endpoint":"https://app.example.test/dup"},'
+        '"response":{"status_code":302,"headers":{"Location":"https://other.example.test/dup"}}}\n'
     )
     findings = parse_katana_jsonl(text, _guard())
-    assert findings == []
+    assert [f.affected_location for f in findings] == [
+        "https://app.example.test/admin",
+        "https://app.example.test/docs",
+        "https://app.example.test/dup",
+    ]
+    assert findings[0].raw["out_of_scope_redirect"] == "https://other.example.test/x"
+    assert "https://other.example.test/x" in findings[0].evidence
+    # An in-scope relative redirect target is not recorded as out of scope.
+    assert "out_of_scope_redirect" not in findings[1].raw
+    # Header names are case-insensitive, and duplicate endpoints are reported once.
+    assert findings[2].raw["out_of_scope_redirect"] == "https://other.example.test/dup"

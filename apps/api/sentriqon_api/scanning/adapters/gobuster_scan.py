@@ -19,8 +19,7 @@ from sentriqon_api.scanning.adapters._discovery import (
 from sentriqon_api.scanning.adapters._recon import (
     in_scope,
     load_json,
-    redirect_in_scope,
-    redirect_value,
+    out_of_scope_redirect,
     require_tool,
     run_report,
 )
@@ -43,7 +42,9 @@ class GobusterAdapter(ScannerAdapter):
     limitations = (
         "Runs only when gobuster is installed in the worker image.",
         "Uses --proxy (HTTP URL) through ScopedProxy; verified against a live lab fixture.",
-        "Proxy approves each CONNECT destination once; findings outside scope are dropped.",
+        "Proxy approves each CONNECT destination once; findings outside scope are dropped; "
+        "reads only the documented [--> ...] redirect from text output and records an "
+        "out-of-scope redirect target on the kept finding, not followed.",
         "Gobuster 3.6 dir has no --format flag; the adapter reads its text result lines "
         "(and still accepts JSON/JSONL reports).",
         "Directory discovery (dir mode) only with a small bundled wordlist.",
@@ -163,8 +164,7 @@ def parse_gobuster_output(text: str, base_url: str, guard: EgressGuard) -> list[
         url = path if path.startswith(("http://", "https://")) else base_url + path.lstrip("/")
         if not in_scope(guard, url):
             continue
-        if not redirect_in_scope(guard, url, redirect_value(entry)):
-            continue
+        redirect = out_of_scope_redirect(guard, url, entry.get("redirect"))
         findings.append(
             path_finding(
                 url=url,
@@ -172,6 +172,7 @@ def parse_gobuster_output(text: str, base_url: str, guard: EgressGuard) -> list[
                 detail_label="size",
                 detail_value=entry.get("size", entry.get("Size")),
                 tool_name="Gobuster",
+                redirect_target=redirect,
             )
         )
     return findings

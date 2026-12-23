@@ -12,8 +12,6 @@ from urllib.parse import urlsplit
 from sentriqon_api.scanning.adapters._recon import (
     in_scope,
     load_json,
-    redirect_in_scope,
-    redirect_value,
     require_tool,
     run_report,
     target_urls,
@@ -40,7 +38,7 @@ class WhatwebAdapter(ScannerAdapter):
         "ScopedProxy's URL. Passing a URL made WhatWeb connect to host 'http' on port 0.",
         "Automatic redirects are disabled (--follow-redirect=never); redirects inside a CONNECT "
         "tunnel are not re-checked by the proxy; findings outside scope are dropped from parsed "
-        "output.",
+        "output; the report has no documented redirect field.",
         "Aggression level is fixed at 1 (passive).",
         "Fingerprints only the approved URL through the scoped proxy.",
     )
@@ -121,8 +119,6 @@ def parse_whatweb_json(text: str, guard: EgressGuard) -> list[RawFinding]:
             continue
         target = str(entry.get("target") or "").strip()
         if not target.startswith(("http://", "https://")) or not in_scope(guard, target):
-            continue
-        if not redirect_in_scope(guard, target, redirect_value(entry)):
             continue
         plugins = entry.get("plugins", {})
         if not isinstance(plugins, dict):

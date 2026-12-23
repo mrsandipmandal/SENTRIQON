@@ -14,8 +14,7 @@ from sentriqon_api.scanning.adapters._recon import (
     checked_urls,
     in_scope,
     iter_json_lines,
-    redirect_in_scope,
-    redirect_value,
+    out_of_scope_redirect,
     require_tool,
     run_report,
     target_urls,
@@ -41,7 +40,9 @@ class HttpxAdapter(ScannerAdapter):
         "Uses -proxy (HTTP proxy URL); HTTPS targets use HTTP CONNECT and plain HTTP uses "
         "absolute-form through ScopedProxy.",
         "Redirects followed inside a CONNECT tunnel are not re-checked by the proxy.",
-        "Probes only approved URLs/hosts; findings outside scope are dropped from parsed output.",
+        "Probes only approved URLs/hosts; findings outside scope are dropped from parsed output; "
+        "reads only the documented location field and records an out-of-scope redirect target "
+        "on the kept finding, not followed.",
         "Passive/no-probe mode; no directory fuzzing or brute force.",
     )
 
@@ -113,8 +114,7 @@ def parse_httpx_jsonl(text: str, guard: EgressGuard) -> list[RawFinding]:
         url = str(item.get("url") or item.get("input") or "").strip()
         if not url.startswith(("http://", "https://")) or not in_scope(guard, url):
             continue
-        if not redirect_in_scope(guard, url, redirect_value(item)):
-            continue
+        redirect = out_of_scope_redirect(guard, url, item.get("location"))
         status = item.get("status_code")
         title = str(item.get("title") or "")
         tech_raw = item.get("tech") or []
@@ -132,9 +132,13 @@ def parse_httpx_jsonl(text: str, guard: EgressGuard) -> list[RawFinding]:
                 f"title={title!r}" if title else "",
                 f"tech={','.join(tech)}" if tech else "",
                 f"server={server}" if server else "",
+                f"redirect={redirect} (out of scope)" if redirect else "",
             )
             if part
         )
+        raw: dict[str, object] = {"url": url, "status": status, "tech": tech}
+        if redirect is not None:
+            raw["out_of_scope_redirect"] = redirect
         findings.append(
             RawFinding(
                 title=f"Live web endpoint: {url}",
@@ -145,7 +149,7 @@ def parse_httpx_jsonl(text: str, guard: EgressGuard) -> list[RawFinding]:
                 description=(f"httpx reached {url}" + (f" ({detail})." if detail else ".")),
                 standard_refs=["ISO27001-A.8.20"],
                 evidence=detail[:500] or url,
-                raw={"url": url, "status": status, "tech": tech},
+                raw=raw,
             )
         )
     return findings

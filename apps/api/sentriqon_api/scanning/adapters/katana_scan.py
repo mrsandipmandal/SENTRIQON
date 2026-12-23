@@ -14,8 +14,7 @@ from sentriqon_api.scanning.adapters._recon import (
     checked_urls,
     in_scope,
     iter_json_lines,
-    redirect_in_scope,
-    redirect_value,
+    out_of_scope_redirect,
     require_tool,
     run_report,
     target_urls,
@@ -44,7 +43,9 @@ class KatanaAdapter(ScannerAdapter):
         "Uses -proxy (HTTP proxy URL) through ScopedProxy (HTTP CONNECT for HTTPS, "
         "absolute-form for HTTP); verified against a live lab fixture.",
         "Automatic redirects are disabled (-dr); redirects followed inside a CONNECT tunnel "
-        "are not re-checked by the proxy; findings outside scope are dropped from parsed output.",
+        "are not re-checked by the proxy; findings outside scope are dropped from parsed output; "
+        "reads only the documented response.headers.location field and records an "
+        "out-of-scope redirect target on the kept finding, not followed.",
         "Crawl depth is fixed at 2; no headless browser mode.",
     )
 
@@ -124,17 +125,18 @@ def parse_katana_jsonl(text: str, guard: EgressGuard) -> list[RawFinding]:
         endpoint = str(request.get("endpoint") or "").strip()
         if not endpoint.startswith(("http://", "https://")) or not in_scope(guard, endpoint):
             continue
-        headers = response.get("headers") if isinstance(response.get("headers"), dict) else {}
-        redirect = (
-            redirect_value(request)
-            or redirect_value(response)
-            or (redirect_value(headers) if isinstance(headers, dict) else None)
-        )
-        if not redirect_in_scope(guard, endpoint, redirect):
-            continue
         if endpoint in seen:
             continue
         seen.add(endpoint)
+        raw_headers = response.get("headers")
+        headers = raw_headers if isinstance(raw_headers, dict) else {}
+        # HTTP header names are case-insensitive; match only the documented
+        # Location header.
+        location = next(
+            (value for key, value in headers.items() if str(key).lower() == "location"),
+            None,
+        )
+        redirect = out_of_scope_redirect(guard, endpoint, location)
         method = str(request.get("method") or "GET").upper()
         status = response.get("status_code")
         tech_raw = response.get("technologies") or []
@@ -145,9 +147,17 @@ def parse_katana_jsonl(text: str, guard: EgressGuard) -> list[RawFinding]:
                 method,
                 f"status={status}" if status is not None else "",
                 f"tech={','.join(tech)}" if tech else "",
+                f"redirect={redirect} (out of scope)" if redirect else "",
             )
             if part
         )
+        raw: dict[str, object] = {
+            "endpoint": endpoint,
+            "method": method,
+            "status": status,
+        }
+        if redirect is not None:
+            raw["out_of_scope_redirect"] = redirect
         findings.append(
             RawFinding(
                 title=f"Discovered endpoint {endpoint}",
@@ -158,7 +168,7 @@ def parse_katana_jsonl(text: str, guard: EgressGuard) -> list[RawFinding]:
                 description=f"Katana crawled {endpoint} ({detail or method}).",
                 standard_refs=["ISO27001-A.8.20"],
                 evidence=detail[:500] or endpoint,
-                raw={"endpoint": endpoint, "method": method, "status": status},
+                raw=raw,
             )
         )
     return findings

@@ -49,8 +49,8 @@ installed versions:
 | katana | JSONL: `request.endpoint`, `request.method`, `response.status_code`, `response.technologies` (list of strings) | all endpoints found; out-of-scope dropped |
 | nikto | JSON object: `host`, `ip`, `port`, `banner`, `vulnerabilities[]` with `id`, `method`, `url` (often empty), `msg` starting with the path (`"/.git/HEAD: ..."`); unknown banner still prints the CIRT submission prompt, stdin EOF closes it | 13 findings from the fixture; path taken from `msg` when `url` is empty/null |
 | whatweb | JSON array (even for multiple targets): `target`, `http_status`, `plugins{Name:{version:[...], string:[...]}}` | 1 finding; labels plus versions |
-| ffuf | JSON object: `results[]` with `input.FUZZ`, `url`, `status`, `length`, `redirectlocation` | all matched paths parsed; out-of-scope dropped |
-| gobuster | text file (no JSON format flag in 3.6): `/path (Status: N) [Size: N] [--> /redirect/]`; terminal output can also carry `\r\x1b[2K` erase prefixes even with `--no-color` | all lines parsed from the report file; ANSI/CR prefixes now ignored |
+| ffuf | JSON object: `results[]` with `input.FUZZ`, `url`, `status`, `length`, `redirectlocation` | all matched paths parsed; out-of-scope paths dropped; out-of-scope redirect targets recorded on the kept finding |
+| gobuster | text file (no JSON format flag in 3.6): `/path (Status: N) [Size: N] [--> /redirect/]`; terminal output can also carry `\r\x1b[2K` erase prefixes even with `--no-color` | all lines parsed from the report file; ANSI/CR prefixes now ignored; out-of-scope redirect targets recorded on the kept finding |
 
 ## Proxy flag and transport check
 
@@ -80,11 +80,59 @@ Proxy limitations recorded in the adapter `limitations` strings:
 
 - `ScopedProxy` checks a destination once per request or `CONNECT`.
 - Redirects followed inside a `CONNECT` tunnel are not re-checked by the proxy;
-  adapter parsers drop any finding outside scope.
+  adapter parsers drop any finding outside scope. A finding whose own location is in
+  scope is kept when its redirect target is out of scope; the parser records that
+  target and does not follow it.
+- A live integration test (`tests/integration/test_proxy_redirect_refusal.py`) has a
+  lab server redirect to an out-of-scope host through `ScopedProxy`; the second
+  destination gets a 403 refusal and the second lab server receives no request.
 - `subfinder` external passive sources are refused; retries can use the scan timeout.
 - `naabu` uses the SOCKS5 listener, not the HTTP proxy listener.
 - `whatweb --proxy` takes `host:port`; passing a URL makes WhatWeb connect to host
   `http` on port 0.
+
+## Redirect-target validation (2026-12-23)
+
+Earlier parser checks read a broad list of guessed redirect field names and dropped a
+finding when its redirect target was out of scope. That was narrowed to documented
+per-tool fields only, and a kept finding now records an out-of-scope redirect target
+instead of being dropped:
+
+| Tool | Documented redirect field read by the parser |
+|---|---|
+| ffuf | `results[].redirectlocation` |
+| gobuster | `[--> /redirect/]` from the text result line (stored as `redirect`) |
+| httpx | `location` JSON field |
+| katana | `response.headers.location` |
+| nikto | none (the JSON reporter documents no redirect field) |
+| whatweb | none (redirects are disabled with `--follow-redirect=never`; no redirect field is documented) |
+
+Katana's `Location` header lookup ignores key case, because HTTP header names are
+case-insensitive. No other header name is read.
+
+A finding whose own URL/endpoint is in scope is always kept when its redirect target
+fails `check_redirect`. The parser resolves the target against the finding URL with
+`urljoin` first, so relative and protocol-relative targets are checked as full URLs.
+The resolved target is recorded in the finding evidence and in
+`raw["out_of_scope_redirect"]`. It is never followed and never expands scope. An
+in-scope redirect target is not marked as out of scope and does not change the
+finding.
+
+The live proxy refusal test (`tests/integration/test_proxy_redirect_refusal.py`) starts
+two loopback HTTP servers. The in-scope server returns a 302 to
+`http://other.example.test:<port>/secret`. The test reads the `Location` header and
+sends that URL through `ScopedProxy` again. It asserts the proxy answers `403`, the
+second server receives no request, and the proxy log records the refused destination.
+
+A second live test, `tests/integration/test_recon_redirect_refusal.py`, runs the real
+installed `httpx` 1.6.9 binary through the adapter `execute()` path, the
+`bwrap`/`systemd-run` sandbox and `ScopedProxy` against the same two-server lab
+shape. The adapter does not follow redirects; the test adds httpx's documented `-fr`
+flag to the real argv so the tool actually requests the redirect target. The proxy
+refuses `other.example.test:<port>` with a logged `host_not_in_scope` refusal, the
+second server receives no request, and the adapter returns one in-scope finding with
+status 403. The test skips when `bwrap`, `systemd-run` or the pinned `httpx` binary is
+absent.
 
 ## Parser fixes from this audit
 
@@ -143,9 +191,21 @@ by any real report.
 ## Tests
 - `tests/unit/test_discovery_adapters.py`:
   `test_gobuster_parser_handles_real_output_with_leading_slash_and_ansi`,
-  `test_nikto_parser_accepts_null_url_from_reporter`.
+  `test_nikto_parser_accepts_null_url_from_reporter`,
+  `test_ffuf_parser_keeps_finding_and_records_out_of_scope_redirect_target`,
+  `test_gobuster_parser_keeps_finding_and_records_out_of_scope_redirect_target`,
+  `test_whatweb_parser_ignores_undocumented_redirect_field`,
+  `test_nikto_parser_ignores_undocumented_redirect_field`.
 - `tests/unit/test_recon_adapters.py`:
-  `test_naabu_parser_accepts_ip_only_real_output`.
+  `test_naabu_parser_accepts_ip_only_real_output`,
+  `test_httpx_parser_keeps_finding_and_records_out_of_scope_redirect_target`,
+  `test_katana_parser_keeps_finding_and_records_out_of_scope_redirect_target`.
+- `tests/integration/test_proxy_redirect_refusal.py`:
+  `test_proxy_refuses_redirect_to_out_of_scope_host`.
+- `tests/integration/test_recon_redirect_refusal.py`:
+  `test_real_httpx_run_refuses_out_of_scope_redirect_destination`.
+- The kept-finding tests also cover in-scope relative targets (finding kept, no
+  out-of-scope record) and a protocol-relative target resolved before the check.
 - Existing parser/argv tests still cover the other output shapes.
 - Focused run:
-  `uv run pytest tests/unit/test_recon_adapters.py tests/unit/test_discovery_adapters.py tests/integration/test_recon_flow.py tests/integration/test_interfaces.py -q`
+  `uv run pytest tests/unit/test_recon_adapters.py tests/unit/test_discovery_adapters.py tests/integration/test_recon_flow.py tests/integration/test_interfaces.py tests/integration/test_proxy_redirect_refusal.py -q`

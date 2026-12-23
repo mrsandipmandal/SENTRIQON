@@ -60,51 +60,21 @@ def in_scope(guard: EgressGuard, url: str) -> bool:
     return True
 
 
-def redirect_target_url(base_url: str, redirect: object) -> str | None:
-    """Resolve a redirect target against ``base_url``; None when empty."""
-    target = str(redirect or "").strip()
-    if not target:
+def out_of_scope_redirect(guard: EgressGuard, base_url: str, redirect: object) -> str | None:
+    """Return the resolved redirect target when it fails ``check_redirect``.
+
+    Callers keep the in-scope finding and record this target. They never drop
+    the finding and never follow the target.
+    """
+    raw_target = str(redirect or "").strip()
+    if not raw_target:
         return None
-    return urljoin(base_url, target)
-
-
-#: Common redirect-target field names across recon/discovery tools.
-_REDIRECT_FIELDS = (
-    "redirectlocation",
-    "redirect_location",
-    "redirect",
-    "redirect_url",
-    "redirectUrl",
-    "redirected_to",
-    "redirectedTo",
-    "final_url",
-    "finalUrl",
-    "location",
-)
-
-
-def redirect_value(entry: object) -> object | None:
-    """Return the first non-empty redirect target found in ``entry``."""
-    getter = getattr(entry, "get", None)
-    if getter is None:
-        return None
-    for field in _REDIRECT_FIELDS:
-        value = getter(field, None)
-        if value not in (None, ""):
-            return value  # type: ignore[no-any-return]
-    return None
-
-
-def redirect_in_scope(guard: EgressGuard, base_url: str, redirect: object) -> bool:
-    """True when a redirect target passes ``check_redirect``. Empty is True."""
-    target = redirect_target_url(base_url, redirect)
-    if target is None:
-        return True
+    target = urljoin(base_url, raw_target)
     try:
         guard.check_redirect(target)
     except EgressDenied:
-        return False
-    return True
+        return target
+    return None
 
 
 def load_json(text: str) -> Any:

@@ -24,8 +24,9 @@ Limits (lab slice, ADR-0020):
   non-scope destination through the proxy, and the sandbox filesystem
   isolation limits the rest.
 - One destination check per HTTP request or per SOCKS5 CONNECT.
-  Redirects inside the tunnel are the tool's own business; the guard
-  already approved the host.
+- The proxy logs destination connections only: refused, allowed, and
+  could-not-connect. It does not log redirect targets that a tool
+  follows inside a TLS CONNECT tunnel; those stay inside the tunnel.
 """
 
 from __future__ import annotations
@@ -46,47 +47,25 @@ _TUNNEL_TIMEOUT_SECONDS = 120.0
 logger = logging.getLogger(__name__)
 
 
-def _audit_event(
-    audit: object | None, event: str, destination: str, *, reason: str | None = None
-) -> None:
-    """Record one proxy audit event; never raise."""
-    payload: dict[str, str] = {"event": event, "destination": destination}
-    if reason is not None:
-        payload["reason"] = reason
-    if audit is None:
-        return
-    try:
-        if callable(audit):
-            audit(payload)
-        elif hasattr(audit, "append"):
-            audit.append(payload)
-    except Exception:  # noqa: BLE001 - audit must never break proxying
-        logger.debug("proxy audit sink failed", exc_info=True)
-
-
 def _guarded_connect(
     guard: EgressGuard,
     host: str,
     port: int,
-    *,
-    audit: object | None = None,
-    audit_logger: logging.Logger | None = None,
 ) -> socket.socket | None:
     """Guard-check one destination and connect to a pinned address.
 
-    The guard is the first gate. Every refusal and every allowed destination
-    is audit-logged so redirect targets that tools follow through the proxy
-    are visible even when they are inside a CONNECT tunnel.
+    Every refusal, connection failure, and allowed new connection is logged.
+    Each log entry shows the destination the tool asked the proxy to reach.
+    The proxy logs destination connections only. It does not see or log
+    redirect targets that the tool follows inside a TLS CONNECT tunnel.
     """
-    log = audit_logger or logger
     scheme = "https" if port == 443 else "http"
     url = f"{scheme}://{host}:{port}/"
     destination = f"{host}:{port}"
     try:
         guard.check_url(url)
     except EgressDenied as exc:
-        log.warning("scoped proxy refused destination %s (%s)", destination, exc.code)
-        _audit_event(audit, "destination_refused", destination, reason=exc.code)
+        logger.warning("scoped proxy refused destination %s (%s)", destination, exc.code)
         return None
     try:
         literal = ipaddress.ip_address(host)
@@ -94,8 +73,7 @@ def _guarded_connect(
     except ValueError:
         addresses = guard.resolver(host)
     if not addresses:
-        log.warning("scoped proxy refused destination %s (dns_resolution_empty)", destination)
-        _audit_event(audit, "destination_refused", destination, reason="dns_resolution_empty")
+        logger.warning("scoped proxy refused destination %s (dns_resolution_empty)", destination)
         return None
     for address in addresses:
         try:
@@ -103,11 +81,9 @@ def _guarded_connect(
         except OSError:
             continue
         else:
-            log.info("scoped proxy allowed destination %s", destination)
-            _audit_event(audit, "destination_allowed", destination)
+            logger.info("scoped proxy allowed destination %s", destination)
             return connection
-    log.warning("scoped proxy could not connect to destination %s", destination)
-    _audit_event(audit, "destination_connection_failed", destination)
+    logger.warning("scoped proxy could not connect to destination %s", destination)
     return None
 
 
@@ -194,13 +170,7 @@ class _SocksHandler(socketserver.BaseRequestHandler):
             if len(raw_port) < 2:
                 return
             port = int.from_bytes(raw_port, "big")
-            target = _guarded_connect(
-                guard,
-                host,
-                port,
-                audit=getattr(self.server, "audit", None),
-                audit_logger=getattr(self.server, "audit_logger", None),
-            )
+            target = _guarded_connect(guard, host, port)
             if target is None:
                 conn.sendall(b"\x05\x02\x00\x01" + b"\x00" * 6)
                 return
@@ -221,41 +191,14 @@ class _SocksServer(socketserver.ThreadingTCPServer):
 class ScopedProxy:
     """One-shot loopback HTTP + SOCKS5 proxy scoped by an EgressGuard."""
 
-    def __init__(
-        self,
-        guard: EgressGuard,
-        *,
-        audit_log: object | None = None,
-        audit: object | None = None,
-        logger: logging.Logger | None = None,
-    ) -> None:
+    def __init__(self, guard: EgressGuard) -> None:
         self._guard = guard
-        self._audit_sink = audit_log if audit_log is not None else audit
-        self._logger = logger or globals()["logger"]
-        self.audit_events: list[dict[str, str]] = []
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._socks: _SocksServer | None = None
         self._socks_thread: threading.Thread | None = None
         self.port: int = 0
         self.socks_port: int = 0
-
-    def _record_audit(self, event: dict[str, str]) -> None:
-        self.audit_events.append(event)
-        sink = self._audit_sink
-        if sink is None:
-            return
-        if callable(sink):
-            try:
-                sink(event)
-            except Exception:  # noqa: BLE001 - audit must never break proxying
-                self._logger.debug("proxy audit sink failed", exc_info=True)
-            return
-        if hasattr(sink, "append"):
-            try:
-                sink.append(event)
-            except Exception:  # noqa: BLE001 - audit must never break proxying
-                self._logger.debug("proxy audit sink failed", exc_info=True)
 
     @property
     def url(self) -> str:
@@ -283,13 +226,7 @@ class ScopedProxy:
                 except ValueError:
                     self._refuse(b"400 Bad Request")
                     return
-                target = _guarded_connect(
-                    guard,
-                    host,
-                    port,
-                    audit=getattr(self.server, "audit", None),
-                    audit_logger=getattr(self.server, "audit_logger", None),
-                )
+                target = _guarded_connect(guard, host, port)
                 if target is None:
                     self._refuse(b"403 Forbidden")
                     return
@@ -317,13 +254,7 @@ class ScopedProxy:
                 except ValueError:
                     self._refuse(b"400 Bad Request")
                     return
-                target = _guarded_connect(
-                    guard,
-                    host,
-                    port,
-                    audit=getattr(self.server, "audit", None),
-                    audit_logger=getattr(self.server, "audit_logger", None),
-                )
+                target = _guarded_connect(guard, host, port)
                 if target is None:
                     self._refuse(b"403 Forbidden")
                     return
@@ -380,15 +311,11 @@ class ScopedProxy:
 
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
         self._server.guard = guard  # type: ignore[attr-defined]
-        self._server.audit = self._record_audit  # type: ignore[attr-defined]
-        self._server.audit_logger = self._logger  # type: ignore[attr-defined]
         self.port = int(self._server.server_address[1])
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
         self._socks = _SocksServer(("127.0.0.1", 0), _SocksHandler)
         self._socks.guard = guard  # type: ignore[attr-defined]
-        self._socks.audit = self._record_audit  # type: ignore[attr-defined]
-        self._socks.audit_logger = self._logger  # type: ignore[attr-defined]
         self.socks_port = int(self._socks.server_address[1])
         self._socks_thread = threading.Thread(target=self._socks.serve_forever, daemon=True)
         self._socks_thread.start()

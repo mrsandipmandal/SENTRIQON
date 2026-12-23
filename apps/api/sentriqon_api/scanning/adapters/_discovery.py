@@ -42,8 +42,14 @@ def path_finding(
     detail_label: str,
     detail_value: object,
     tool_name: str,
+    redirect_target: str | None = None,
 ) -> RawFinding:
     """Build the shared RawFinding for a discovered directory/path."""
+    evidence = f"GET {url} status={status} {detail_label}={detail_value}"
+    raw: dict[str, object] = {"url": url, "status": status, detail_label: detail_value}
+    if redirect_target is not None:
+        evidence += f" redirect={redirect_target} (out of scope)"
+        raw["out_of_scope_redirect"] = redirect_target
     return RawFinding(
         title=f"Discovered path {url} (status {status})",
         category="web_discovered_path",
@@ -54,6 +60,6 @@ def path_finding(
             f"{tool_name} found {url} with HTTP status {status} and {detail_label} {detail_value}."
         ),
         standard_refs=["ISO27001-A.8.20"],
-        evidence=f"GET {url} status={status} {detail_label}={detail_value}"[:500],
-        raw={"url": url, "status": status, detail_label: detail_value},
+        evidence=evidence[:500],
+        raw=raw,
     )
