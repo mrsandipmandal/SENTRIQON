@@ -17,7 +17,6 @@ must not report the out-of-scope host as a finding location.
 from __future__ import annotations
 
 import logging
-import os
 import shutil
 from pathlib import Path
 
@@ -69,10 +68,10 @@ class _RedirectFollowingFfufAdapter(FfufAdapter):
 def _require_sandboxed_tool(monkeypatch: pytest.MonkeyPatch, plugin_id: str) -> None:
     if shutil.which("bwrap") is None or shutil.which("systemd-run") is None:
         pytest.skip("sandbox (bwrap + systemd-run) not available on this host")
-    tools_dir = os.environ.get("SENTRIQON_TOOLS_DIR") or str(
-        Path.home() / ".local" / "sentriqon-tools"
-    )
-    monkeypatch.setenv("SENTRIQON_TOOLS_DIR", tools_dir)
+    # tests/conftest.py clears a host SENTRIQON_TOOLS_DIR, so use the
+    # default local install folder for this real-tool test.
+    tools_dir = Path.home() / ".local" / "sentriqon-tools"
+    monkeypatch.setenv("SENTRIQON_TOOLS_DIR", str(tools_dir))
     monkeypatch.setenv("SENTRIQON_SANDBOX_BINARY_TOOLS", "1")
     if resolve_tool_binary(plugin_id) is None:
         pytest.skip(f"pinned {plugin_id} binary is not installed")
