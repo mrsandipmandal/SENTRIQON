@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import secrets
 from collections.abc import Callable, Iterator
 from typing import Any
@@ -23,9 +24,11 @@ from sentriqon_api.services.identity import (
 
 
 @pytest.fixture(autouse=True)
-def isolate_tools_dir(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Ignore any SENTRIQON_TOOLS_DIR exported on the host."""
+def host_tools_dir(monkeypatch: pytest.MonkeyPatch) -> str | None:
+    """Clear any host SENTRIQON_TOOLS_DIR; return the host value for opt-in tests."""
+    original = os.environ.get("SENTRIQON_TOOLS_DIR")
     monkeypatch.delenv("SENTRIQON_TOOLS_DIR", raising=False)
+    return original
 
 
 @pytest.fixture()

@@ -131,8 +131,11 @@ shape. The adapter does not follow redirects; the test adds httpx's documented `
 flag to the real argv so the tool actually requests the redirect target. The proxy
 refuses `other.example.test:<port>` with a logged `host_not_in_scope` refusal, the
 second server receives no request, and the adapter returns one in-scope finding with
-status 403. The test skips when `bwrap`, `systemd-run` or the pinned `httpx` binary is
-absent.
+status 403. The test looks for pinned tools in the host `SENTRIQON_TOOLS_DIR`
+first, then in `~/.local/sentriqon-tools`; it sets the variable itself because
+the test fixture clears host values. A wrong host value does not hide an installed
+binary. The test skips only when `bwrap`, `systemd-run` or the pinned `httpx` binary
+is absent from both folders.
 
 A third live test, `test_real_ffuf_run_refuses_out_of_scope_redirect_destination`
 in the same file, does the same with the real installed `ffuf` 2.1.0 binary and
@@ -140,7 +143,8 @@ the bundled discovery wordlist. The test adds ffuf's documented `-r` flag to the
 real argv so ffuf follows each 302. The proxy refuses `other.example.test:<port>`
 with a logged `host_not_in_scope` refusal, the second server receives no request,
 and the adapter keeps the in-scope discovered paths with status 403. The test
-skips when `bwrap`, `systemd-run` or the pinned `ffuf` binary is absent.
+uses the same tool folder lookup and skips only when `bwrap`, `systemd-run` or
+the pinned `ffuf` binary is absent from both folders.
 
 ## Parser fixes from this audit
 

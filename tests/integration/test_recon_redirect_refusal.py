@@ -65,16 +65,23 @@ class _RedirectFollowingFfufAdapter(FfufAdapter):
         return [*argv, "-r"]
 
 
-def _require_sandboxed_tool(monkeypatch: pytest.MonkeyPatch, plugin_id: str) -> None:
+def _require_sandboxed_tool(
+    monkeypatch: pytest.MonkeyPatch, plugin_id: str, host_tools_dir: str | None = None
+) -> None:
     if shutil.which("bwrap") is None or shutil.which("systemd-run") is None:
         pytest.skip("sandbox (bwrap + systemd-run) not available on this host")
-    # tests/conftest.py clears a host SENTRIQON_TOOLS_DIR, so use the
-    # default local install folder for this real-tool test.
-    tools_dir = Path.home() / ".local" / "sentriqon-tools"
-    monkeypatch.setenv("SENTRIQON_TOOLS_DIR", str(tools_dir))
+    # tests/conftest.py clears SENTRIQON_TOOLS_DIR for isolation. Try the
+    # host value first, then the default local install folder, so a wrong
+    # host value cannot hide an installed binary.
+    candidates = [Path.home() / ".local" / "sentriqon-tools"]
+    if host_tools_dir:
+        candidates.insert(0, Path(host_tools_dir).expanduser())
     monkeypatch.setenv("SENTRIQON_SANDBOX_BINARY_TOOLS", "1")
-    if resolve_tool_binary(plugin_id) is None:
-        pytest.skip(f"pinned {plugin_id} binary is not installed")
+    for tools_dir in candidates:
+        monkeypatch.setenv("SENTRIQON_TOOLS_DIR", str(tools_dir))
+        if resolve_tool_binary(plugin_id) is not None:
+            return
+    pytest.skip(f"pinned {plugin_id} binary is not installed")
 
 
 def _guard_and_job(
@@ -106,9 +113,11 @@ def _guard_and_job(
 
 
 def test_real_httpx_run_refuses_out_of_scope_redirect_destination(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    host_tools_dir: str | None,
 ) -> None:
-    _require_sandboxed_tool(monkeypatch, "httpx")
+    _require_sandboxed_tool(monkeypatch, "httpx", host_tools_dir)
     allow_loopback_egress(monkeypatch)
     RedirectHandler.hits = []
     SecondHopHandler.hits = []
@@ -137,9 +146,11 @@ def test_real_httpx_run_refuses_out_of_scope_redirect_destination(
 
 
 def test_real_ffuf_run_refuses_out_of_scope_redirect_destination(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    host_tools_dir: str | None,
 ) -> None:
-    _require_sandboxed_tool(monkeypatch, "ffuf")
+    _require_sandboxed_tool(monkeypatch, "ffuf", host_tools_dir)
     allow_loopback_egress(monkeypatch)
     RedirectHandler.hits = []
     SecondHopHandler.hits = []
