@@ -1,6 +1,6 @@
 """Backwards-compatible entry point for the Sentriqon MCP server.
 
-Prefer the installed package entry point ``sentriqon-mcp`` (see
+Prefer the installed package entry point ``sentriqon mcp`` (see
 ``pyproject.toml``). This shim keeps ``uv run python apps/mcp-server/server.py``
 working from a source checkout.
 """

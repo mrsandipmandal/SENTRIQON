@@ -66,7 +66,7 @@ jobs:
       - name: Sync dependencies
         run: uv sync --locked
 
-      - name: Test sentriqon-mcp-setup
+      - name: Test sentriqon mcp setup
         run: uv run pytest tests/unit/test_mcp_setup.py tests/unit/test_setup.py
 
   dependency-scan:

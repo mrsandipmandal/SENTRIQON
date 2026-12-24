@@ -1,4 +1,4 @@
-"""Tests for the cross-platform sentriqon-mcp-setup command."""
+"""Tests for the cross-platform sentriqon mcp setup command."""
 
 from __future__ import annotations
 
@@ -64,57 +64,61 @@ def test_linux_respects_xdg_config_home(tmp_path: Path) -> None:
 
 def test_merge_mcp_servers_keeps_other_servers() -> None:
     original = json.dumps({"mcpServers": {"other": {"command": "other-mcp"}}})
-    merged = mcp_setup.merge_config("mcp_servers", original, "/bin/sentriqon-mcp")
+    merged = mcp_setup.merge_config("mcp_servers", original, "/bin/sentriqon")
     data = json.loads(merged)
     assert data["mcpServers"]["other"] == {"command": "other-mcp"}
     assert data["mcpServers"]["sentriqon"] == {
-        "command": "/bin/sentriqon-mcp",
-        "args": [],
+        "command": "/bin/sentriqon",
+        "args": ["mcp"],
     }
 
 
 def test_merge_vscode_servers_uses_type_stdio() -> None:
-    merged = mcp_setup.merge_config("vscode_servers", "{}", "/bin/sentriqon-mcp")
+    merged = mcp_setup.merge_config("vscode_servers", "{}", "/bin/sentriqon")
     entry = json.loads(merged)["servers"]["sentriqon"]
-    assert entry == {"type": "stdio", "command": "/bin/sentriqon-mcp", "args": []}
+    assert entry == {"type": "stdio", "command": "/bin/sentriqon", "args": ["mcp"]}
 
 
 def test_merge_zed_and_opencode_formats() -> None:
-    zed = json.loads(mcp_setup.merge_config("zed_context_servers", "", "/bin/mcp"))
-    assert zed["context_servers"]["sentriqon"] == {"command": {"path": "/bin/mcp", "args": []}}
-    oc = json.loads(mcp_setup.merge_config("opencode_json", "", "/bin/mcp"))
+    zed = json.loads(mcp_setup.merge_config("zed_context_servers", "", "/bin/sentriqon"))
+    assert zed["context_servers"]["sentriqon"] == {
+        "command": {"path": "/bin/sentriqon", "args": ["mcp"]}
+    }
+    oc = json.loads(mcp_setup.merge_config("opencode_json", "", "/bin/sentriqon"))
     assert oc["mcp"]["sentriqon"] == {
         "type": "local",
-        "command": ["/bin/mcp"],
+        "command": ["/bin/sentriqon", "mcp"],
         "enabled": True,
     }
 
 
 def test_merge_toml_append_and_replace() -> None:
     existing = 'model = "x"\n\n[mcp_servers.other]\ncommand = "other"\n'
-    appended = mcp_setup.merge_config("codex_toml", existing, "/bin/sentriqon-mcp")
+    appended = mcp_setup.merge_config("codex_toml", existing, "/bin/sentriqon")
     assert "[mcp_servers.other]" in appended
     assert "[mcp_servers.sentriqon]" in appended
-    assert 'command = "/bin/sentriqon-mcp"' in appended
+    assert 'command = "/bin/sentriqon"' in appended
+    assert 'args = ["mcp"]' in appended
 
-    replaced = mcp_setup.merge_config("codex_toml", appended, "/new/path/sentriqon-mcp.exe")
+    replaced = mcp_setup.merge_config("codex_toml", appended, "/new/path/sentriqon.exe")
     assert replaced.count("[mcp_servers.sentriqon]") == 1
-    assert 'command = "/new/path/sentriqon-mcp.exe"' in replaced
+    assert 'command = "/new/path/sentriqon.exe"' in replaced
     assert "[mcp_servers.other]" in replaced
     assert mcp_setup.is_added("codex_toml", replaced)
 
 
 def test_merge_yaml_continue_and_goose() -> None:
     cont = mcp_setup.merge_config(
-        "continue_yaml", "name: x\nmcpServers:\n  other:\n    command: y\n", "/bin/mcp"
+        "continue_yaml", "name: x\nmcpServers:\n  other:\n    command: y\n", "/bin/sentriqon"
     )
     data = yaml.safe_load(cont)
     assert data["name"] == "x"
     assert data["mcpServers"]["other"] == {"command": "y"}
-    assert data["mcpServers"]["sentriqon"] == {"command": "/bin/mcp", "args": []}
+    assert data["mcpServers"]["sentriqon"] == {"command": "/bin/sentriqon", "args": ["mcp"]}
 
-    goose = yaml.safe_load(mcp_setup.merge_config("goose_yaml", "", "/bin/mcp"))
-    assert goose["extensions"]["sentriqon"]["cmd"] == "/bin/mcp"
+    goose = yaml.safe_load(mcp_setup.merge_config("goose_yaml", "", "/bin/sentriqon"))
+    assert goose["extensions"]["sentriqon"]["cmd"] == "/bin/sentriqon"
+    assert goose["extensions"]["sentriqon"]["args"] == ["mcp"]
     assert goose["extensions"]["sentriqon"]["enabled"] is True
 
 
@@ -128,13 +132,13 @@ def test_install_client_backup_and_idempotent(tmp_path: Path) -> None:
     config.parent.mkdir(parents=True)
     config.write_text('{"mcpServers": {"other": {"command": "o"}}}', encoding="utf-8")
     client = mcp_setup.DetectedClient(_client("cursor"), config, True, False)
-    mcp_setup.install_client(client, "/bin/sentriqon-mcp")
+    mcp_setup.install_client(client, "/bin/sentriqon")
     backup = config.with_name(config.name + ".bak")
     assert backup.is_file()
     assert json.loads(backup.read_text()) == {"mcpServers": {"other": {"command": "o"}}}
     first = config.read_text()
 
-    mcp_setup.install_client(client, "/bin/sentriqon-mcp")
+    mcp_setup.install_client(client, "/bin/sentriqon")
     second = json.loads(config.read_text())
     assert list(second["mcpServers"]).count("sentriqon") == 1
     assert second == json.loads(first)
@@ -203,7 +207,7 @@ def test_run_setup_yes_dry_run_and_verify(tmp_path: Path, monkeypatch: pytest.Mo
         os_name="linux",
         env={},
         home=home,
-        command="/bin/sentriqon-mcp",
+        command="/bin/sentriqon",
         dry_run=True,
         out=out,
     )
@@ -216,14 +220,15 @@ def test_run_setup_yes_dry_run_and_verify(tmp_path: Path, monkeypatch: pytest.Mo
         os_name="linux",
         env={},
         home=home,
-        command="/bin/sentriqon-mcp",
+        command="/bin/sentriqon",
         yes=True,
         out=out,
     )
     assert rc == 0
     data = json.loads(config.read_text())
     assert data["mcpServers"]["other"] == {"command": "o"}
-    assert data["mcpServers"]["sentriqon"]["command"] == "/bin/sentriqon-mcp"
+    assert data["mcpServers"]["sentriqon"]["command"] == "/bin/sentriqon"
+    assert data["mcpServers"]["sentriqon"]["args"] == ["mcp"]
     assert (home / ".cursor" / "mcp.json.bak").is_file()
     assert "Verified:" in out.getvalue()
 
@@ -234,7 +239,7 @@ def test_run_setup_without_clients_prints_snippet(tmp_path: Path) -> None:
         os_name="linux",
         env={},
         home=tmp_path / "empty",
-        command="/bin/sentriqon-mcp",
+        command="/bin/sentriqon",
         out=out,
     )
     assert rc == 0
@@ -248,25 +253,39 @@ def test_verify_server_parses_initialize(monkeypatch: pytest.MonkeyPatch) -> Non
             {"jsonrpc": "2.0", "id": 1, "result": {"serverInfo": {"name": "sentriqon"}}}
         )
 
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: Result())
-    assert mcp_setup.verify_server("/bin/sentriqon-mcp") is True
+    calls: list[list[str]] = []
+
+    def fake_run(argv: list[str], **kwargs: Any) -> Result:
+        calls.append(argv)
+        return Result()
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert mcp_setup.verify_server("/bin/sentriqon") is True
+    assert calls == [["/bin/sentriqon", "mcp"]]
 
     class BadResult:
         stdout = "not json\n"
 
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: BadResult())
-    assert mcp_setup.verify_server("/bin/sentriqon-mcp") is False
+    assert mcp_setup.verify_server("/bin/sentriqon") is False
 
     def raise_timeout(*args: Any, **kwargs: Any) -> Any:
-        raise subprocess.TimeoutExpired(cmd="sentriqon-mcp", timeout=10)
+        raise subprocess.TimeoutExpired(cmd="sentriqon", timeout=10)
 
     monkeypatch.setattr(subprocess, "run", raise_timeout)
-    assert mcp_setup.verify_server("/bin/sentriqon-mcp") is False
+    assert mcp_setup.verify_server("/bin/sentriqon") is False
 
 
 def test_resolve_server_command_prefers_which(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(mcp_setup.shutil, "which", lambda name: "/opt/bin/sentriqon-mcp")
-    assert mcp_setup.resolve_server_command() == "/opt/bin/sentriqon-mcp"
+    seen: list[str] = []
+
+    def fake_which(name: str) -> str:
+        seen.append(name)
+        return "/opt/bin/sentriqon"
+
+    monkeypatch.setattr(mcp_setup.shutil, "which", fake_which)
+    assert mcp_setup.resolve_server_command() == "/opt/bin/sentriqon"
+    assert seen == ["sentriqon"]
 
 
 def test_main_list_and_dry_run(
@@ -284,5 +303,5 @@ def test_main_list_and_dry_run(
     assert "Cursor:" in out
     assert "already added" not in out
 
-    assert mcp_setup.main(["--os", "linux", "--command", "/bin/sentriqon-mcp", "--dry-run"]) == 0
+    assert mcp_setup.main(["--os", "linux", "--command", "/bin/sentriqon", "--dry-run"]) == 0
     assert "[dry-run]" in capsys.readouterr().out

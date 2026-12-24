@@ -1,4 +1,4 @@
-"""Smoke test for the sentriqon-setup command."""
+"""Smoke test for the sentriqon setup command."""
 
 from __future__ import annotations
 
@@ -8,9 +8,21 @@ import pytest
 from sentriqon_mcp import setup
 
 
-def test_setup_creates_config_and_db(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
+def _setup_args(*extra: str, tenant: str = "Acme", slug: str = "acme") -> list[str]:
+    return [
+        "--tenant",
+        tenant,
+        "--slug",
+        slug,
+        "--email",
+        f"admin@{slug}.test",
+        "--name",
+        f"{tenant} Admin",
+        *extra,
+    ]
+
+
+def _patch_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path, Path]:
     config_dir = tmp_path / "config"
     db_path = tmp_path / "data" / "sentriqon.db"
     artifacts_dir = tmp_path / "artifacts"
@@ -19,23 +31,15 @@ def test_setup_creates_config_and_db(
     monkeypatch.setattr(setup, "CONFIG_FILE", config_dir / ".env")
     monkeypatch.setattr(setup, "DEFAULT_DB", db_path)
     monkeypatch.setattr(setup, "DEFAULT_ARTIFACTS", artifacts_dir)
+    return config_dir, db_path, artifacts_dir
 
-    monkeypatch.setattr(
-        "sys.argv",
-        [
-            "sentriqon-setup",
-            "--tenant",
-            "Acme",
-            "--slug",
-            "acme",
-            "--email",
-            "admin@acme.test",
-            "--name",
-            "Acme Admin",
-        ],
-    )
 
-    assert setup.main() == 0
+def test_setup_creates_config_and_db(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config_dir, db_path, artifacts_dir = _patch_paths(tmp_path, monkeypatch)
+
+    assert setup.main(_setup_args()) == 0
 
     assert db_path.is_file()
     assert artifacts_dir.is_dir()
@@ -60,88 +64,16 @@ def test_setup_creates_config_and_db(
 def test_setup_refuses_overwrite_without_force(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    config_dir = tmp_path / "config"
-    db_path = tmp_path / "data" / "sentriqon.db"
-    artifacts_dir = tmp_path / "artifacts"
+    _patch_paths(tmp_path, monkeypatch)
 
-    monkeypatch.setattr(setup, "CONFIG_DIR", config_dir)
-    monkeypatch.setattr(setup, "CONFIG_FILE", config_dir / ".env")
-    monkeypatch.setattr(setup, "DEFAULT_DB", db_path)
-    monkeypatch.setattr(setup, "DEFAULT_ARTIFACTS", artifacts_dir)
+    assert setup.main(_setup_args()) == 0
 
-    monkeypatch.setattr(
-        "sys.argv",
-        [
-            "sentriqon-setup",
-            "--tenant",
-            "Acme",
-            "--slug",
-            "acme",
-            "--email",
-            "admin@acme.test",
-            "--name",
-            "Acme Admin",
-        ],
-    )
-    assert setup.main() == 0
-
-    monkeypatch.setattr(
-        "sys.argv",
-        [
-            "sentriqon-setup",
-            "--tenant",
-            "Acme2",
-            "--slug",
-            "acme2",
-            "--email",
-            "admin2@acme.test",
-            "--name",
-            "Acme Admin2",
-        ],
-    )
     with pytest.raises(SystemExit):
-        setup.main()
+        setup.main(_setup_args(tenant="Acme2", slug="acme2"))
 
 
 def test_setup_force_overwrites(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    config_dir = tmp_path / "config"
-    db_path = tmp_path / "data" / "sentriqon.db"
-    artifacts_dir = tmp_path / "artifacts"
+    _patch_paths(tmp_path, monkeypatch)
 
-    monkeypatch.setattr(setup, "CONFIG_DIR", config_dir)
-    monkeypatch.setattr(setup, "CONFIG_FILE", config_dir / ".env")
-    monkeypatch.setattr(setup, "DEFAULT_DB", db_path)
-    monkeypatch.setattr(setup, "DEFAULT_ARTIFACTS", artifacts_dir)
-
-    monkeypatch.setattr(
-        "sys.argv",
-        [
-            "sentriqon-setup",
-            "--tenant",
-            "Acme",
-            "--slug",
-            "acme",
-            "--email",
-            "admin@acme.test",
-            "--name",
-            "Acme Admin",
-        ],
-    )
-    assert setup.main() == 0
-
-    monkeypatch.setattr(
-        "sys.argv",
-        [
-            "sentriqon-setup",
-            "--tenant",
-            "Acme2",
-            "--slug",
-            "acme2",
-            "--email",
-            "admin2@acme.test",
-            "--name",
-            "Acme Admin2",
-            "--force",
-        ],
-    )
-    assert setup.main() == 0
+    assert setup.main(_setup_args()) == 0
+    assert setup.main(_setup_args("--force", tenant="Acme2", slug="acme2")) == 0

@@ -48,10 +48,7 @@ Issues = "https://github.com/mrsandipmandal/SENTRIQON/issues"
 Changelog = "https://github.com/mrsandipmandal/SENTRIQON/releases"
 
 [project.scripts]
-sentriqon-mcp = "sentriqon_mcp.server:main"
-sentriqon-setup = "sentriqon_mcp.setup:main"
-sentriqon-update = "sentriqon_mcp.update:main"
-sentriqon-mcp-setup = "sentriqon_mcp.mcp_setup:main"
+sentriqon = "sentriqon_mcp.cli:main"
 
 [tool.uv]
 package = true

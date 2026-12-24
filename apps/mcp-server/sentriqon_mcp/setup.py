@@ -2,10 +2,10 @@
 
 Run after ``uv tool install .`` (or ``pipx install .``):
 
-    sentriqon-setup --tenant Acme --slug acme --email admin@acme.test --name "Acme Admin"
+    sentriqon setup --tenant Acme --slug acme --email admin@acme.test --name "Acme Admin"
 
 It creates the database, runs migrations, bootstraps a tenant + admin
-credential, and writes a config file (mode 0600) so ``sentriqon-mcp`` can
+credential, and writes a config file (mode 0600) so ``sentriqon mcp`` can
 run without any environment variables.
 """
 
@@ -56,8 +56,10 @@ def _write_config(db_url: str, artifacts_dir: Path, tenant_id: str) -> None:
     os.chmod(CONFIG_FILE, stat.S_IRUSR | stat.S_IWUSR)
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="Bootstrap a Sentriqon install")
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="sentriqon setup", description="Bootstrap a Sentriqon install"
+    )
     parser.add_argument("--tenant", required=True)
     parser.add_argument("--slug", required=True)
     parser.add_argument("--email", required=True)
@@ -75,8 +77,8 @@ def main() -> int:
         action="store_true",
         help="Do not offer to register the MCP server in installed clients.",
     )
-    parser.add_argument("-v", "--version", action="version", version=f"sentriqon-setup {_VERSION}")
-    args = parser.parse_args()
+    parser.add_argument("-v", "--version", action="version", version=f"sentriqon setup {_VERSION}")
+    args = parser.parse_args(argv)
 
     if CONFIG_FILE.exists() and not args.force:
         raise SystemExit(f"{CONFIG_FILE} already exists. Re-run with --force to overwrite.")
@@ -109,7 +111,7 @@ def main() -> int:
     print(f"config:    {CONFIG_FILE} (mode 0600)")
     print("")
     print("Run the MCP server with:")
-    print("  sentriqon-mcp")
+    print("  sentriqon mcp")
 
     if not args.no_mcp and sys.stdin.isatty():
         from . import mcp_setup

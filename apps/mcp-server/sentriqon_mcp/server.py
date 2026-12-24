@@ -319,15 +319,15 @@ def handle(request: dict[str, Any], tenant_id: str, actor: str) -> dict[str, Any
     return {"jsonrpc": "2.0", "id": req_id, "result": result}
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     import argparse
     import os
 
-    parser = argparse.ArgumentParser(add_help=False)
+    parser = argparse.ArgumentParser(prog="sentriqon mcp", add_help=False)
     parser.add_argument("-v", "--version", action="store_true")
-    args, _ = parser.parse_known_args()
+    args, _ = parser.parse_known_args(argv)
     if args.version:
-        print(f"sentriqon-mcp {_VERSION}")
+        print(f"sentriqon mcp {_VERSION}")
         return 0
 
     from sentriqon_api.config import load_settings

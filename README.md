@@ -16,7 +16,7 @@
 - [Features & Supported Tools (25 Adapters)](#features--supported-tools-25-adapters)
 - [Quick Setup (PyPI)](#quick-setup-pypi)
 - [How to Use](#how-to-use)
-  - [1. MCP Server (`sentriqon-mcp`)](#1-mcp-server-sentriqon-mcp)
+  - [1. MCP Server (`sentriqon mcp`)](#1-mcp-server-sentriqon-mcp)
   - [2. REST API + Worker (Full Scan Workflow)](#2-rest-api--worker-full-scan-workflow)
   - [3. Read-Only Dashboard](#3-read-only-dashboard)
   - [4. Operational Scripts](#4-operational-scripts)
@@ -48,7 +48,7 @@ Sentriqon is a scope-enforced security testing control plane and worker platform
    Correlate stored findings against saved CVE, KEV, EPSS, and OSV records (`threat-intel-static`, `/api/v1/threat-lookup`, `/api/v1/finding-drafts`) to produce non-authoritative remediation drafts with no live external AI calls or live feed fetches.
 5. **Auditable Vulnerability Lifecycle & Compliance Reporting**  
    Manage findings through strict state transitions (`new` → `triaged` → `validated` → `remediation_proposed` → `fix_in_progress` → `retest_pending` → `resolved`), two-step remediation approvals (`security_lead` then `tenant_admin`), retest-gated closure, redacted/hashed evidence, tamper-evident audit trails, and `json`, `html`, `sarif`, `csv`, and `pdf` reports.
-6. **AI / IDE Integration via MCP (`sentriqon-mcp`)**  
+6. **AI / IDE Integration via MCP (`sentriqon mcp`)**  
    Expose narrow, ID-only MCP tools to Claude Desktop, Cursor, or other stdio MCP clients while enforcing the exact same tenant isolation, scan gate, and audit log as the REST API.
 7. **Multi-Tenant Governance**  
    Enforce PostgreSQL Row-Level Security (RLS), salted PBKDF2 API keys with rotation/revocation, monthly scan quotas, per-minute rate limits, evidence retention policies (365-day default), and ledger-only invoicing records.
@@ -104,7 +104,7 @@ All 25 adapters are registered in [`apps/api/sentriqon_api/scanning/registry.py`
 | **SAST** | `semgrep` | Semgrep | `source` | `sast_pattern_scan` (sandboxed binary) |
 | **Intelligence** | `threat-intel-static` | Sentriqon Threat Context | `source`, `cloud`, `web`, `api` | `saved_threat_lookup`, `cve_context_match`, `kev_context_match`, `epss_context_signal`, `osv_context_match`, `finding_drafts` (offline saved records) |
 
-> **Pinned external tools:** Set `SENTRIQON_TOOLS_DIR=~/.local/sentriqon-tools` (or install binaries onto `PATH`) so `health()` and `GET /api/v1/plugins` detect pinned binaries (`<tools_dir>/<tool>/<version>/`). `scanning/toolchain.py` pins all 16 tools: `tls` 3.2.3, `nmap` 7.95, `schemathesis` 3.39.0, `trivy` 0.58.0, `checkov` 3.2.0, `semgrep` 1.80.0, `zap` 2.15.0, `nuclei` 3.3.0, `subfinder` 2.6.6, `httpx` 1.6.9, `naabu` 2.3.1, `katana` 1.1.0, `nikto` 2.5.0, `whatweb` 0.5.5, `ffuf` 2.1.0, and `gobuster` 3.6 (`gobuster version` prints `3.6` for the v3.6.0 release). All 16 are installed on this host under `~/.local/sentriqon-tools/<tool>/<version>/` and report `available=True` through `health()`. `python3 scripts/install_pinned_tools.py` installs every pinned tool in that layout, checks archive SHA-256 values, and applies the nikto JSON reporter patch and the whatweb wrapper/gems patch; use `--tools-dir`, `--tool`, and `--force` as needed. Install and live lab-run records are in ADR-0015, ADR-0017, ADR-0020, ADR-0029 (recon set), ADR-0030 (discovery set), ADR-0031 (flag and parser audit), and ADR-0032 (TLS smoke test). Re-run the local lab fixture checks with `uv run python scripts/run_recon_lab.py` (auto-detects a LAN IPv4; use `--host`, `--port 0`, or `--adapter` as needed).
+> **Pinned external tools:** Set `SENTRIQON_TOOLS_DIR=~/.local/sentriqon-tools` (or install binaries onto `PATH`) so `health()` and `GET /api/v1/plugins` detect pinned binaries (`<tools_dir>/<tool>/<version>/`). `scanning/toolchain.py` pins all 16 tools: `tls` 3.2.3, `nmap` 7.95, `schemathesis` 3.39.0, `trivy` 0.58.0, `checkov` 3.2.0, `semgrep` 1.80.0, `zap` 2.15.0, `nuclei` 3.3.0, `subfinder` 2.6.6, `httpx` 1.6.9, `naabu` 2.3.1, `katana` 1.1.0, `nikto` 2.5.0, `whatweb` 0.5.5, `ffuf` 2.1.0, and `gobuster` 3.6 (`gobuster version` prints `3.6` for the v3.6.0 release). All 16 are installed on this host under `~/.local/sentriqon-tools/<tool>/<version>/` and report `available=True` through `health()`. `sentriqon setup install tools` (or `python3 scripts/install_pinned_tools.py` from a checkout) installs every pinned tool in that layout, checks archive SHA-256 values, and applies the nikto JSON reporter patch and the whatweb wrapper/gems patch; use `--tools-dir`, `--tool`, and `--force` as needed. Install and live lab-run records are in ADR-0015, ADR-0017, ADR-0020, ADR-0029 (recon set), ADR-0030 (discovery set), ADR-0031 (flag and parser audit), and ADR-0032 (TLS smoke test). Re-run the local lab fixture checks with `uv run python scripts/run_recon_lab.py` (auto-detects a LAN IPv4; use `--host`, `--port 0`, or `--adapter` as needed).
 >
 > **Trivy source note:** The Trivy 0.58.0 installer source is the SHA-256-pinned layer of the official `ghcr.io/aquasecurity/trivy:0.58.0` Linux amd64 image. The old GitHub release tarball URL for 0.58.0 returns HTTP 404 because old release assets were removed. The installer verifies the layer digest and checks `trivy --version` after extraction.
 >
@@ -127,25 +127,30 @@ uv tool install sentriqon
 #    - Creates SQLite DB (~/.local/share/sentriqon/sentriqon.db) & artifacts dir (mode 0700)
 #    - Runs Alembic migrations
 #    - Bootstraps a tenant + credential (prints the API key once)
-#    - Writes ~/.config/sentriqon/.env (mode 0600) so sentriqon-mcp needs no manual env vars
-sentriqon-setup --tenant Acme --slug acme --email admin@acme.test --name "Acme Admin"
+#    - Writes ~/.config/sentriqon/.env (mode 0600) so `sentriqon mcp` needs no manual env vars
+sentriqon setup --tenant Acme --slug acme --email admin@acme.test --name "Acme Admin"
 # Optional flags: --role (tenant_admin|security_lead|security_analyst|auditor), --db, --artifacts, --force
 
-# 3. Start the stdio MCP server
-sentriqon-mcp
+# 3. Install the external scanner tools (not installed by default)
+#    Installs all 16 pinned tools into ~/.local/sentriqon-tools/<tool>/<version>/
+sentriqon setup install tools
+# Optional flags: --tools-dir, --tool (repeatable), --force
+
+# 4. Start the stdio MCP server
+sentriqon mcp
 
 # Check installed version
-sentriqon-mcp -v
-sentriqon-setup -v
+sentriqon mcp -v
+sentriqon setup -v
 
 # Upgrade to a newer PyPI release and apply pending DB migrations
 uv tool upgrade sentriqon   # or: pipx upgrade sentriqon
-sentriqon-update
+sentriqon update
 ```
 
 ### MCP Client Config (Claude Desktop / Cursor)
 
-After running `sentriqon-setup`, run `sentriqon-mcp-setup` to detect installed MCP clients (Claude Desktop, Claude Code, Cursor, VS Code, Windsurf, Cline, Roo Code, Continue, Zed, JetBrains, Gemini CLI, Codex, Copilot CLI, OpenCode, Goose) on Windows, macOS and Linux, select the ones to register, and save with a `.bak` backup. `sentriqon-setup` also offers this at the end unless `--no-mcp` is passed.
+After running `sentriqon setup`, run `sentriqon mcp setup` to detect installed MCP clients (Claude Desktop, Claude Code, Cursor, VS Code, Windsurf, Cline, Roo Code, Continue, Zed, JetBrains, Gemini CLI, Codex, Copilot CLI, OpenCode, Goose) on Windows, macOS and Linux, select the ones to register, and save with a `.bak` backup. `sentriqon setup` also offers this at the end unless `--no-mcp` is passed.
 
 Or register manually (no `env` block is needed unless overriding `~/.config/sentriqon/.env`):
 
@@ -153,7 +158,8 @@ Or register manually (no `env` block is needed unless overriding `~/.config/sent
 {
   "mcpServers": {
     "sentriqon": {
-      "command": "sentriqon-mcp"
+      "command": "sentriqon",
+      "args": ["mcp"]
     }
   }
 }
@@ -163,7 +169,7 @@ Or register manually (no `env` block is needed unless overriding `~/.config/sent
 
 ## How to Use
 
-### 1. MCP Server (`sentriqon-mcp`)
+### 1. MCP Server (`sentriqon mcp`)
 
 The stdio JSON-RPC 2.0 server (`apps/mcp-server/sentriqon_mcp/server.py`) uses `SENTRIQON_TENANT_ID` (from `~/.config/sentriqon/.env` or environment) and `SENTRIQON_ACTOR` (default `mcp`). All arguments accept IDs/enums only (`additionalProperties: false` — no shell commands, URLs, or secrets).
 
@@ -179,7 +185,7 @@ The stdio JSON-RPC 2.0 server (`apps/mcp-server/sentriqon_mcp/server.py`) uses `
 
 From a source checkout without installing globally, you can also run:
 ```bash
-uvx --from . sentriqon-mcp
+uvx --from . sentriqon mcp
 # or: SENTRIQON_TENANT_ID=ten_xxx uv run python apps/mcp-server/server.py
 ```
 
@@ -266,8 +272,8 @@ Settings are read from environment variables first, then `~/.config/sentriqon/.e
 | `SENTRIQON_NOTIFICATION_WEBHOOK_URL` | `""` | Opt-in webhook URL for finding assignment notifications (IDs/timestamps/actor only) |
 | `SENTRIQON_PLUGIN_PUBLIC_KEY` | `""` | Path to operator Ed25519 PEM public key for plugin manifest signature verification |
 | `SENTRIQON_CORS_ALLOWED_ORIGINS` | `""` | Comma-separated allowed CORS origins; empty allows localhost/127.0.0.1 only |
-| `SENTRIQON_TENANT_ID` | `""` | Tenant ID used by `sentriqon-mcp` (written automatically by `sentriqon-setup`) |
-| `SENTRIQON_ACTOR` | `mcp` | Actor name recorded in audit logs for `sentriqon-mcp` tool calls |
+| `SENTRIQON_TENANT_ID` | `""` | Tenant ID used by `sentriqon mcp` (written automatically by `sentriqon setup`) |
+| `SENTRIQON_ACTOR` | `mcp` | Actor name recorded in audit logs for `sentriqon mcp` tool calls |
 
 ---
 
@@ -304,7 +310,7 @@ uv run ruff format --check .              # formatting
 uv run mypy apps/api/sentriqon_api        # strict type checking
 ```
 
-- Schema is managed exclusively via Alembic migrations (`migrations/`, ADR-0021); `main.py`, `run_worker.py`, `bootstrap.py`, `local_agent.py`, `sentriqon-setup`, and `sentriqon-update` all run `alembic upgrade head`.
+- Schema is managed exclusively via Alembic migrations (`migrations/`, ADR-0021); `main.py`, `run_worker.py`, `bootstrap.py`, `local_agent.py`, `sentriqon setup`, and `sentriqon update` all run `alembic upgrade head`.
 - To also execute the 3 PostgreSQL RLS & concurrency tests, set `SENTRIQON_TEST_POSTGRES_URL` to a running PostgreSQL 18 test instance before running `uv run pytest`.
 - Tests use lab fixtures only and never contact external third-party targets.
 

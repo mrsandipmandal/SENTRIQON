@@ -147,13 +147,13 @@ python3 -m http.server 8001 --directory apps/dashboard
 MCP সার্ভার প্যাকেজ হিসেবে ইনস্টল করে চালানো যায়:
 
 ```bash
-uvx --from . sentriqon-mcp
+uvx --from . sentriqon mcp
 ```
 
 অথবা ইনস্টল করা থাকলে এন্ট্রি পয়েন্ট দিয়ে:
 
 ```bash
-sentriqon-mcp
+sentriqon mcp
 ```
 
 প্রয়োজনীয় পরিবেশ ভেরিয়েবল:
@@ -175,19 +175,23 @@ uv tool install sentriqon
 
 # ২. এক কমান্ডে সেটআপ (ডাটাবেস তৈরি, migration, tenant bootstrap,
 #    API key একবার প্রিন্ট, এবং ~/.config/sentriqon/.env mode 0600-এ সংরক্ষণ)
-sentriqon-setup --tenant Acme --slug acme --email admin@acme.test --name "Acme Admin"
+sentriqon setup --tenant Acme --slug acme --email admin@acme.test --name "Acme Admin"
 # ঐচ্ছিক: --role, --db, --artifacts, --force
 
-# ৩. stdio MCP সার্ভার চালান (স্বয়ংক্রিয়ভাবে ~/.config/sentriqon/.env পড়ে)
-sentriqon-mcp
+# ৩. external scanner tool গুলো ইনস্টল (ডিফল্টভাবে ইনস্টল হয় না)
+sentriqon setup install tools
+# ঐচ্ছিক: --tools-dir, --tool, --force
+
+# ৪. stdio MCP সার্ভার চালান (স্বয়ংক্রিয়ভাবে ~/.config/sentriqon/.env পড়ে)
+sentriqon mcp
 
 # ইনস্টল করা সংস্করণ দেখুন
-sentriqon-mcp -v
-sentriqon-setup -v
+sentriqon mcp -v
+sentriqon setup -v
 
 # নতুন রিলিজে আপগ্রেড এবং বাকি DB migration চালানো
 uv tool upgrade sentriqon   # অথবা: pipx upgrade sentriqon
-sentriqon-update
+sentriqon update
 ```
 
 উদাহরণ:
@@ -195,7 +199,7 @@ sentriqon-update
 ```bash
 SENTRIQON_TENANT_ID=ten_xxx \
 SENTRIQON_DATABASE_URL=sqlite:////tmp/sentriqon-demo/demo.db \
-uvx --from . sentriqon-mcp
+uvx --from . sentriqon mcp
 ```
 
 ## মনে রাখবেন

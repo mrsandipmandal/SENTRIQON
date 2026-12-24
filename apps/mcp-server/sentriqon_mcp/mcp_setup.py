@@ -2,10 +2,10 @@
 
 Detects popular MCP clients on Windows, macOS and Linux, lets the user pick
 which clients to register, backs up each config file, merges a ``sentriqon``
-server entry (keeping other servers), and verifies the ``sentriqon-mcp``
+server entry (keeping other servers), and verifies the ``sentriqon mcp``
 stdio server answers ``initialize``.
 
-Run: ``sentriqon-mcp-setup``
+Run: ``sentriqon mcp setup``
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ import yaml
 
 APP_NAME = "sentriqon"
 SERVER_ENTRY = APP_NAME
+SERVER_ARGS = ("mcp",)
 OS_NAMES = ("linux", "darwin", "win32")
 
 
@@ -335,27 +336,28 @@ def _json_key(fmt: str) -> str:
 
 def server_entry(fmt: str, command: str) -> dict[str, Any]:
     """Build the per-format server entry for the sentriqon MCP server."""
+    args = list(SERVER_ARGS)
     if fmt == "mcp_servers":
-        return {"command": command, "args": []}
+        return {"command": command, "args": args}
     if fmt == "vscode_servers":
-        return {"type": "stdio", "command": command, "args": []}
+        return {"type": "stdio", "command": command, "args": args}
     if fmt == "servers_plain":
-        return {"command": command, "args": []}
+        return {"command": command, "args": args}
     if fmt == "zed_context_servers":
-        return {"command": {"path": command, "args": []}}
+        return {"command": {"path": command, "args": args}}
     if fmt == "opencode_json":
-        return {"type": "local", "command": [command], "enabled": True}
+        return {"type": "local", "command": [command, *args], "enabled": True}
     if fmt == "codex_toml":
-        return {"command": command, "args": []}
+        return {"command": command, "args": args}
     if fmt == "continue_yaml":
-        return {"command": command, "args": []}
+        return {"command": command, "args": args}
     if fmt == "goose_yaml":
         return {
             "enabled": True,
             "type": "stdio",
             "name": SERVER_ENTRY,
             "cmd": command,
-            "args": [],
+            "args": args,
         }
     raise ConfigError(f"unknown config format: {fmt}")
 
@@ -390,7 +392,8 @@ def _merge_toml(text: str, name: str, command: str) -> str:
             raise ConfigError(f"invalid TOML: {exc}") from exc
     header = f"[mcp_servers.{name}]"
     quoted_header = f'[mcp_servers."{name}"]'
-    section = f"{header}\ncommand = {json.dumps(command)}\nargs = []\n"
+    args = json.dumps(list(SERVER_ARGS))
+    section = f"{header}\ncommand = {json.dumps(command)}\nargs = {args}\n"
     lines = text.splitlines(keepends=True)
     out: list[str] = []
     replaced = False
@@ -498,22 +501,22 @@ def install_client(client: DetectedClient, command: str, name: str = SERVER_ENTR
 
 
 def resolve_server_command() -> str:
-    """Return an absolute ``sentriqon-mcp`` command path when possible."""
-    found = shutil.which("sentriqon-mcp")
+    """Return an absolute ``sentriqon`` command path when possible."""
+    found = shutil.which("sentriqon")
     if found:
         return found
     bindir = Path(sys.executable).parent
     candidates = (
-        bindir / "sentriqon-mcp",
-        bindir / "sentriqon-mcp.exe",
-        bindir / "sentriqon-mcp.cmd",
-        bindir / "sentriqon-mcp.bat",
-        bindir / "sentriqon-mcp-script.py",
+        bindir / "sentriqon",
+        bindir / "sentriqon.exe",
+        bindir / "sentriqon.cmd",
+        bindir / "sentriqon.bat",
+        bindir / "sentriqon-script.py",
     )
     for candidate in candidates:
         if candidate.exists():
             return str(candidate)
-    return "sentriqon-mcp"
+    return "sentriqon"
 
 
 def verify_server(command: str, timeout: float = 10.0) -> bool:
@@ -527,7 +530,7 @@ def verify_server(command: str, timeout: float = 10.0) -> bool:
                 "params": {
                     "protocolVersion": "2024-11-05",
                     "capabilities": {},
-                    "clientInfo": {"name": "sentriqon-mcp-setup", "version": "1"},
+                    "clientInfo": {"name": "sentriqon mcp setup", "version": "1"},
                 },
             }
         )
@@ -535,7 +538,7 @@ def verify_server(command: str, timeout: float = 10.0) -> bool:
     )
     try:
         proc = subprocess.run(  # noqa: S603
-            [command],
+            [command, *SERVER_ARGS],
             input=request,
             text=True,
             capture_output=True,
@@ -735,7 +738,7 @@ def run_setup(
         out.write("Add this to your MCP client config manually:\n")
         out.write(
             json.dumps(
-                {"mcpServers": {SERVER_ENTRY: {"command": command, "args": []}}},
+                {"mcpServers": {SERVER_ENTRY: {"command": command, "args": list(SERVER_ARGS)}}},
                 indent=2,
             )
             + "\n"
@@ -788,7 +791,7 @@ def run_setup(
         else:
             out.write(
                 f"WARNING: could not verify {command} (start it once with "
-                "`sentriqon-mcp -v` to check the install).\n"
+                "`sentriqon mcp -v` to check the install).\n"
             )
     return 0
 
@@ -797,18 +800,18 @@ def main(argv: list[str] | None = None) -> int:
     from . import __version__
 
     parser = argparse.ArgumentParser(
-        prog="sentriqon-mcp-setup",
+        prog="sentriqon mcp setup",
         description="Register the Sentriqon MCP server in installed MCP clients.",
     )
     parser.add_argument(
-        "-v", "--version", action="version", version=f"sentriqon-mcp-setup {__version__}"
+        "-v", "--version", action="version", version=f"sentriqon mcp setup {__version__}"
     )
     parser.add_argument(
         "--yes", action="store_true", help="Non-interactive: save all detected clients."
     )
     parser.add_argument("--dry-run", action="store_true", help="Show what would be written.")
     parser.add_argument("--no-verify", action="store_true", help="Skip the initialize check.")
-    parser.add_argument("--command", default=None, help="Override the sentriqon-mcp command path.")
+    parser.add_argument("--command", default=None, help="Override the sentriqon command path.")
     parser.add_argument(
         "--os",
         dest="os_name",

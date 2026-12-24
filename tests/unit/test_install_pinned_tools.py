@@ -2,17 +2,14 @@
 
 from __future__ import annotations
 
-import importlib.util
 import re
 from pathlib import Path
 from typing import Any
 
 import pytest
+from sentriqon_mcp import install_tools
 
 from sentriqon_api.scanning.toolchain import TOOLCHAIN
-
-ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "scripts" / "install_pinned_tools.py"
 
 _EXPECTED_HASHES = {
     "tls": "1c4bb10185a67592164eb870c717b8bdd03f290c8d68f9a8c658335ff5ac8b91",
@@ -34,16 +31,8 @@ _EXPECTED_HASHES = {
 }
 
 
-def _load_installer() -> Any:
-    spec = importlib.util.spec_from_file_location("sentriqon_install_pinned_tools", SCRIPT)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def test_manifest_matches_toolchain_versions_and_hashes() -> None:
-    module = _load_installer()
+    module = install_tools
     tools = {tool.name: tool for tool in module.TOOLS}
 
     assert len(module.TOOLS) == len(tools) == len(TOOLCHAIN)
@@ -57,7 +46,7 @@ def test_manifest_matches_toolchain_versions_and_hashes() -> None:
 
 
 def test_trivy_uses_official_ghcr_image_layer_source() -> None:
-    module = _load_installer()
+    module = install_tools
     tool = module._BY_NAME["trivy"]
     assert tool.source == (
         "https://ghcr.io/v2/aquasecurity/trivy/blobs/sha256:" + _EXPECTED_HASHES["trivy"]
@@ -68,7 +57,7 @@ def test_trivy_uses_official_ghcr_image_layer_source() -> None:
 
 
 def test_nikto_reporter_patch_is_applied_and_checked(tmp_path: Path) -> None:
-    module = _load_installer()
+    module = install_tools
     plugin = tmp_path / "nikto_report_json.plugin"
     upstream = (
         '    $msg =~ s/"/\\\\"/g;\n'
@@ -92,7 +81,7 @@ def test_nikto_reporter_patch_is_applied_and_checked(tmp_path: Path) -> None:
 def test_whatweb_wrapper_and_gems_are_installed_without_network(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    module = _load_installer()
+    module = install_tools
     tool = module._BY_NAME["whatweb"]
     extracted = tmp_path / "extracted"
     source = extracted / tool.source_prefix
