@@ -57,6 +57,53 @@ def get_finding(session: Session, *, tenant_id: str, finding_id: str) -> Finding
     return finding
 
 
+def list_findings(
+    session: Session,
+    *,
+    tenant_id: str,
+    scan_id: str | None = None,
+    severity: str | None = None,
+    status: str | None = None,
+    limit: int = 500,
+) -> list[Finding]:
+    stmt = select(Finding).where(Finding.tenant_id == tenant_id)
+    if scan_id:
+        stmt = stmt.where(Finding.scan_id == scan_id)
+    if severity:
+        stmt = stmt.where(Finding.severity == severity)
+    if status:
+        stmt = stmt.where(Finding.status == status)
+    stmt = stmt.order_by(Finding.first_seen.desc()).limit(limit)
+    return list(session.scalars(stmt))
+
+
+def diff_scans(
+    session: Session, *, tenant_id: str, base_scan_id: str, new_scan_id: str
+) -> dict[str, list[Finding]]:
+    """Compare two scans by fingerprint: new, fixed and persisting findings."""
+    from sentriqon_api.services import scans as scans_service
+
+    scans_service.get_scan(session, tenant_id=tenant_id, scan_id=base_scan_id)
+    scans_service.get_scan(session, tenant_id=tenant_id, scan_id=new_scan_id)
+    base = {
+        finding.fingerprint: finding
+        for finding in session.scalars(
+            select(Finding).where(Finding.tenant_id == tenant_id, Finding.scan_id == base_scan_id)
+        )
+    }
+    new = {
+        finding.fingerprint: finding
+        for finding in session.scalars(
+            select(Finding).where(Finding.tenant_id == tenant_id, Finding.scan_id == new_scan_id)
+        )
+    }
+    return {
+        "new": [finding for fp, finding in new.items() if fp not in base],
+        "fixed": [finding for fp, finding in base.items() if fp not in new],
+        "persisting": [finding for fp, finding in new.items() if fp in base],
+    }
+
+
 def _move(
     session: Session,
     finding: Finding,

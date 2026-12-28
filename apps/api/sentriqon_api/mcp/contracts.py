@@ -186,3 +186,42 @@ class RemediationGenerateOutput(BaseModel):
     evidence_sha256: str
     match_count: int
     note: str
+
+
+# --- read-only list tools (IDs and enum filters only) ---------------------- #
+
+
+class TargetsListInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class ScopesListInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target_id: str | None = Field(default=None, max_length=64)
+
+
+class ScanPlansListInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["awaiting_approval", "approved"] | None = None
+
+
+class FindingsListInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    scan_id: str | None = Field(default=None, max_length=64)
+    severity: Literal["critical", "high", "medium", "low", "info"] | None = None
+    status: str | None = Field(default=None, max_length=30)
+
+
+class ReportsListInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    scan_id: str | None = Field(default=None, max_length=64)
+
+
+class AuditListInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    limit: int = Field(default=50, ge=1, le=200)

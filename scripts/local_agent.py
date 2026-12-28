@@ -27,6 +27,25 @@ from sentriqon_api.config import load_settings  # noqa: E402
 from sentriqon_api.db.migrate import upgrade_head  # noqa: E402
 from sentriqon_api.db.session import make_engine, make_session_factory  # noqa: E402
 
+AGENT_ENV_FILE = Path.home() / ".config" / "sentriqon" / "agent.env"
+
+
+def _load_agent_env() -> None:
+    """Load ``sentriqon agent enroll`` values without overriding real env vars."""
+    path = Path(os.getenv("SENTRIQON_AGENT_ENV", str(AGENT_ENV_FILE)))
+    if not path.is_file():
+        return
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        os.environ.setdefault(key.strip(), value.strip())
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Sentriqon local agent (whole process)")
@@ -37,6 +56,7 @@ def main() -> int:
     if not args.once and not args.serve:
         parser.error("choose --once or --serve")
 
+    _load_agent_env()
     os.environ.setdefault("SENTRIQON_ENVIRONMENT", "local")
     settings = load_settings()
     upgrade_head(settings.database_url)

@@ -19,8 +19,9 @@
   - [1. MCP Server (`sentriqon mcp`)](#1-mcp-server-sentriqon-mcp)
   - [2. REST API + Worker (Full Scan Workflow)](#2-rest-api--worker-full-scan-workflow)
   - [3. Read-Only Dashboard](#3-read-only-dashboard)
-  - [4. Operational Scripts](#4-operational-scripts)
+  - [4. CLI Utilities, Local Agent & Scheduled Scans](#4-cli-utilities-local-agent--scheduled-scans)
 - [Configuration (Environment Variables)](#configuration-environment-variables)
+  - [Config Files](#config-files)
 - [RBAC Roles & REST API Surface](#rbac-roles--rest-api-surface)
 - [Local Development & Testing](#local-development--testing)
 - [Deployment, Operations & Documentation](#deployment-operations--documentation)
@@ -66,7 +67,7 @@ Four core invariants are enforced in code, not prose:
 3. **Egress Allowlist & Sandbox (`scanning/egress.py`, `scanning/sandbox.py`, `scanning/proxy.py`)**  
    - `EgressGuard` restricts network activity to approved hosts, URL prefixes, ports, and schemes (`http`, `https`, `ws`, `wss`), resolves DNS immediately before use, and blocks loopback, link-local, multicast, reserved, and cloud metadata addresses (`169.254.169.254`, `fd00:ec2::254`, `metadata.google.internal`). Private ranges require `allow_private` on a `lab`/`local` scope.
    - File-based binary tools (`trivy`, `checkov`, `semgrep`) execute under `bwrap` + `systemd-run` (1 GiB RAM cap, 500 MiB `/work` cap, 300s timeout; refuses by default if `bwrap` or `systemd-run` is missing unless `SENTRIQON_SANDBOX_BINARY_TOOLS=0` is explicitly set for dev).
-   - Network tools route exclusively through the one-shot scoped loopback proxy (`scanning/proxy.py`) with pinned DNS. The proxy offers both an HTTP CONNECT listener and a SOCKS5 CONNECT listener (used by `naabu`); both apply the same `EgressGuard` check. Raw-socket tools (`nmap`) refuse by design (`NetworkToolBlocked`).
+   - Network tools route exclusively through the one-shot scoped loopback proxy (`scanning/proxy.py`) with pinned DNS. The proxy offers both an HTTP CONNECT listener and a SOCKS5 CONNECT listener (used by `naabu`); both apply the same `EgressGuard` check. `nmap` runs its unprivileged connect scan (`-sT --unprivileged`) through the HTTP CONNECT proxy via `--proxies`; raw sockets and NSE scripts are not used.
 4. **Contracts, Not Probing; Evidence Before Claims**  
    API and WebSocket adapters operate only on customer-supplied contracts. Findings require evidence, tool provenance, and confidence; evidence is redacted and SHA-256 hashed before storage. Adapters build fixed `argv` lists with `shell=False`.
 
@@ -96,7 +97,7 @@ All 25 adapters are registered in [`apps/api/sentriqon_api/scanning/registry.py`
 | **Mobile** | `mobile-static` | Sentriqon Mobile Static | `android`, `ios` | `android_manifest`, `android_component_exposure`, `ios_info_plist`, `ios_ats`, `macho_header` (offline) |
 | **Desktop** | `desktop-static` | Sentriqon Desktop Static | `windows`, `macos` | `pe_header`, `pe_hardening`, `pe_authenticode_presence`, `pe_imports`, `pe_dotnet`, `msi_summary`, `appx_manifest`, `macho_header`, `macos_app_bundle` (offline) |
 | **Network** | `network-inventory` | Sentriqon Network Inventory | `network` | `declared_host_inventory`, `declared_cidr_validation`, `declared_port_exposure` (offline) |
-| **Network** | `nmap` | Nmap | `network` | `port_scan`, `service_version` (parser/argv implemented; `execute()` refuses `NetworkToolBlocked` for raw sockets) |
+| **Network** | `nmap` | Nmap | `network` | `port_scan`, `service_version` (external binary; unprivileged `-sT` connect scan through the scoped HTTP CONNECT proxy, no raw sockets) |
 | **Availability** | `availability` | Controlled Availability | `web`, `api`, `availability` | `load_budget_validation`, `ramp_plan`, `bounded_run`, `auto_stop`, `k6_summary_parse` |
 | **Supply Chain** | `supply-chain-static` | Sentriqon Supply-Chain Static | `source`, `cloud` | `source_archive_inventory`, `secret_pattern_scan`, `dangerous_pattern_scan`, `ci_workflow_permissions`, `dockerfile_review`, `sbom_inventory`, `container_image_config`, `iac_template_review` (offline) |
 | **Supply Chain** | `trivy` | Trivy | `source`, `cloud` | `vulnerability_scan`, `secret_scan`, `config_scan`, `sbom_generation` (sandboxed binary) |
@@ -127,7 +128,8 @@ uv tool install sentriqon
 #    - Creates SQLite DB (~/.local/share/sentriqon/sentriqon.db) & artifacts dir (mode 0700)
 #    - Runs Alembic migrations
 #    - Bootstraps a tenant + credential (prints the API key once)
-#    - Writes ~/.config/sentriqon/.env (mode 0600) so `sentriqon mcp` needs no manual env vars
+#    - Writes ~/.config/sentriqon/.env (mode 0600) with the database URL,
+#      artifact dir and tenant id, so `sentriqon mcp` needs no manual env vars
 sentriqon setup --tenant Acme --slug acme --email admin@acme.test --name "Acme Admin"
 # Optional flags: --role (tenant_admin|security_lead|security_analyst|auditor), --db, --artifacts, --force
 
@@ -143,9 +145,13 @@ sentriqon mcp
 sentriqon mcp -v
 sentriqon setup -v
 
+# Check the local setup (config mode, DB migrations, artifact dir, tools, sandbox)
+sentriqon doctor
+
 # Upgrade to a newer PyPI release and apply pending DB migrations
 uv tool upgrade sentriqon   # or: pipx upgrade sentriqon
-sentriqon update
+sentriqon update --check    # show pending migrations, change nothing
+sentriqon update            # backup SQLite first, then migrate
 ```
 
 ### Windows and macOS
@@ -186,6 +192,12 @@ The stdio JSON-RPC 2.0 server (`apps/mcp-server/sentriqon_mcp/server.py`) uses `
 | `sentriqon_report_generate` | Generate a `json`, `html`, `sarif`, `csv`, or `pdf` report for a scan | `scan_id` *(optional: `format`, default `json`)* |
 | `sentriqon_quota_status` | Read-only monthly scan quota usage for the tenant | *(none)* |
 | `sentriqon_billing_summary` | Read-only ledger-only invoice summary for the tenant | *(none)* |
+| `sentriqon_targets_list` | Read-only target list for the tenant | *(none)* |
+| `sentriqon_scopes_list` | Read-only scope list, optional target filter | *(optional: `target_id`)* |
+| `sentriqon_scan_plans_list` | Read-only scan plan list, optional status filter | *(optional: `status`)* |
+| `sentriqon_findings_list` | Read-only finding list, optional ID/enum filters | *(optional: `scan_id`, `severity`, `status`)* |
+| `sentriqon_reports_list` | Read-only report list, optional scan filter | *(optional: `scan_id`)* |
+| `sentriqon_audit_list` | Read-only recent audit events | *(optional: `limit`)* |
 
 From a source checkout without installing globally, you can also run:
 ```bash
@@ -212,8 +224,11 @@ To run the full HTTP control plane and scan worker from a repo checkout:
    ```
 3. **Authorize, plan, and queue a scan via HTTP (`X-API-Key: sq_...`):**
    - `POST /api/v1/targets` → register target (`web`, `api`, `android`, `ios`, `windows`, `macos`, `network`, `source`, `cloud`, `availability`, etc.)
+   - `GET /api/v1/targets/{id}/verification-instructions` → DNS TXT, HTTP file and meta-tag proof values (write roles only)
    - `POST /api/v1/targets/{id}/verify` → verify ownership with the returned `verification_token`
+   - `POST /api/v1/targets/{id}/reverify` → reset to `pending` and issue a fresh verification token
    - `POST /api/v1/scopes` → define allowed hosts, URL prefixes, ports, environment, categories, and rate caps
+   - `POST /api/v1/scopes/check` → preview `EgressGuard` on one URL without creating a plan or scan (audited as `scope.check`)
    - `POST /api/v1/authorizations` → attach written engagement authorization (`evidence_ref`, `expires_at`)
    - *(Optional)* `POST /api/v1/inventory`, `POST /api/v1/ws-contracts`, `POST /api/v1/artifacts`, `POST /api/v1/auth-profiles` (secret refs like `env://...` or `vault://...` only)
    - `POST /api/v1/scan-plans` → propose a scan plan (`profile`, `environment`, `adapter_ids`, `auth_profile_id`)
@@ -227,6 +242,7 @@ To run the full HTTP control plane and scan worker from a repo checkout:
    ```
 5. **Triage findings, retest, and generate reports:**
    - `GET /api/v1/findings` and `GET /api/v1/findings/{id}` (includes redacted evidence)
+   - `GET /api/v1/scans/{id}/diff?base_scan_id={base}` → new, fixed and persisting findings between two scans
    - `POST /api/v1/findings/{id}/transition` (`new` → `triaged` → `validated` → `remediation_proposed` → `fix_in_progress`)
    - `POST /api/v1/findings/{id}/remediations` + two-step approval (`POST .../approve` by `security_lead` then `tenant_admin`)
    - `POST /api/v1/findings/{id}/retests` → run a new gated scan → `POST /api/v1/findings/{id}/retests/decide` (manual move to `resolved` is refused without a passed/waived retest)
@@ -246,24 +262,57 @@ Open `http://127.0.0.1:8001` in your browser and enter your API base (`http://12
 
 ---
 
-### 4. Operational Scripts
+### 4. CLI Utilities, Local Agent & Scheduled Scans
 
-| Script | Purpose |
+**`sentriqon doctor`** checks one local install and prints `ok:`, `warn:` or `fail:` lines. It checks the config file mode (0600), database reachability and migration state (current equals head), artifact dir writability, tools dir presence, and `bwrap`/`systemd-run` on Linux. It exits `0` when there is no `fail:` line and `1` otherwise. Warnings do not fail the command.
+
+**`sentriqon update`** has two modes. `sentriqon update --check` prints the current and head migration revision and changes nothing. A normal `sentriqon update` copies a file-backed SQLite database to `<db>.bak-<UTC timestamp>` before migrating, unless `--no-backup` is passed. PostgreSQL has no automatic backup from this command; use your normal database backup.
+
+**`sentriqon agent enroll`** issues one scoped API key for the Local Agent process. It needs an admin API key from `--api-key` or `SENTRIQON_API_KEY`, and an API base from `--api-base` or `SENTRIQON_API_URL` (default `http://127.0.0.1:8000`). `--role` is `security_analyst` (default) or `security_lead`. It posts to `POST /api/v1/tenant/agent-enroll`, writes `~/.config/sentriqon/agent.env` with mode 0600, and refuses to overwrite unless `--force` is passed. The key is printed once by the API and is not printed by the CLI. `scripts/local_agent.py` loads `agent.env` (or the path in `SENTRIQON_AGENT_ENV`) with `setdefault`, so real environment variables win.
+
+**Terminal workflow commands** call the REST API with the same gate and `X-API-Key`. They read `SENTRIQON_API_KEY` and `SENTRIQON_API_URL` from the process environment only; they do not load `agent.env` or `~/.config/sentriqon/.env` for these two values.
+
+```bash
+export SENTRIQON_API_URL=http://127.0.0.1:8000
+export SENTRIQON_API_KEY=sq_...
+sentriqon findings list [--scan-id ID] [--severity critical|high|medium|low|info]
+sentriqon scans status SCAN_ID
+sentriqon scan start --plan-id PLAN_ID --approval-id APPROVAL_ID [--idempotency-key KEY]
+sentriqon report SCAN_ID [--format json|html|sarif|csv|pdf] [--output PATH]
+```
+
+`sentriqon scan start` sends `{plan_id, approval_id, idempotency_key}` and generates an idempotency key when omitted. `sentriqon report` creates the report and writes the response bytes to `--output`, or to stdout when no file is given.
+
+**Scheduled scans** use `scripts/run_scheduled_scans.py`. It finds approved scan plans with a valid, unexpired approval and calls the normal `start_scan` gate with the idempotency key `schedule:<plan_id>:<approval_id>:<period-key>`. The default period key is the current UTC date, so running the script again on the same day returns the existing scan. `--tenant-id` limits one tenant; `--period-key` overrides the period. The script only queues scans and never runs a scanner; the worker still revalidates before execution. Production units are `deploy/systemd/sentriqon-scan.service` and `sentriqon-scan.timer` (hourly, idempotent per UTC day).
+
+| Script / command | Purpose |
 |---|---|
 | `scripts/bootstrap.py` | Create initial tenant, user, and API key (prints key once) |
 | `scripts/run_worker.py` | Execute queued scans (`--once`, or `--tenant-id` + `--scan-id`) |
-| `scripts/local_agent.py` | Local Agent launcher (`--once` / `--serve`) binding loopback for local targets (ADR-0020) |
+| `scripts/local_agent.py` | Local Agent launcher (`--once` / `--serve`) binding loopback for local targets (ADR-0020); loads `agent.env` when present |
 | `scripts/plugin_signing.py` | Ed25519 `keygen` / `sign` / `verify` for operator-signed plugin manifests (ADR-0028) |
 | `scripts/generate_sbom.py` | Generate CycloneDX 1.5 SBOM (`--output sbom.cdx.json`) from installed metadata |
 | `scripts/restore_drill.py` | PostgreSQL `pg_dump` / `pg_restore` + artifact SHA-256 verification drill (ADR-0021–0023) |
 | `scripts/run_retention.py` | Purge expired artifact bytes based on `evidence_retention_days` while keeping scan/finding records |
 | `scripts/run_billing.py` | Generate idempotent monthly ledger-only invoices (`--tenant-id`, `--period`) |
+| `scripts/run_scheduled_scans.py` | Queue scans for approved plans with a valid approval, once per plan/approval/period (`--tenant-id`, `--period-key`) |
+| `sentriqon doctor` | Check config permissions, database migrations, artifact dir, tools dir and sandbox helpers |
+| `sentriqon update` / `update --check` | Check or apply pending migrations (SQLite backup taken before applying) |
+| `sentriqon agent enroll` | Issue a scoped Local Agent API key and write `~/.config/sentriqon/agent.env` (mode 0600) |
+| `sentriqon findings list` / `scans status` / `scan start` / `report` | REST workflow commands (same gate and API key as other clients) |
 
 ---
 
 ## Configuration (Environment Variables)
 
-Settings are read from environment variables first, then `~/.config/sentriqon/.env`, then defaults (see [`apps/api/sentriqon_api/config.py`](./apps/api/sentriqon_api/config.py)):
+Settings are read from environment variables first, then `~/.config/sentriqon/.env`, then defaults (see [`apps/api/sentriqon_api/config.py`](./apps/api/sentriqon_api/config.py)).
+
+### Config Files
+
+- **`~/.config/sentriqon/.env`** is written by `sentriqon setup` (the config dir is mode 0700 and the file is mode 0600). It contains `SENTRIQON_DATABASE_URL`, `SENTRIQON_ARTIFACT_DIR` and `SENTRIQON_TENANT_ID`. It does not contain the API key; `sentriqon setup` prints the key once. Real environment variables override values in this file. The API, worker, MCP server, `sentriqon doctor`, `sentriqon update` and `scripts/local_agent.py` read it through `load_settings()`. The REST workflow commands and `sentriqon agent enroll` read API URL and key from environment variables only.
+- **`~/.config/sentriqon/agent.env`** is written by `sentriqon agent enroll` (mode 0600). It contains `SENTRIQON_API_URL`, `SENTRIQON_API_KEY`, `SENTRIQON_TENANT_ID` and `SENTRIQON_ENVIRONMENT=local`. Only `scripts/local_agent.py` loads it (override the path with `SENTRIQON_AGENT_ENV`), and existing environment variables take precedence. The REST workflow commands do not load this file.
+
+Settings table:
 
 | Variable | Default | Description |
 |---|---|---|
@@ -278,6 +327,9 @@ Settings are read from environment variables first, then `~/.config/sentriqon/.e
 | `SENTRIQON_CORS_ALLOWED_ORIGINS` | `""` | Comma-separated allowed CORS origins; empty allows localhost/127.0.0.1 only |
 | `SENTRIQON_TENANT_ID` | `""` | Tenant ID used by `sentriqon mcp` (written automatically by `sentriqon setup`) |
 | `SENTRIQON_ACTOR` | `mcp` | Actor name recorded in audit logs for `sentriqon mcp` tool calls |
+| `SENTRIQON_AVAILABILITY_HTTP_TRANSPORT` | `0` | Set to `1` to give the bounded availability runner the live HTTP transport (still limited by the profile, budget and stop rules) |
+| `SENTRIQON_API_URL` | `http://127.0.0.1:8000` | REST base used by `sentriqon findings/scans/scan/report` and `sentriqon agent enroll` |
+| `SENTRIQON_API_KEY` | `""` | API key used by the REST workflow commands and `sentriqon agent enroll` |
 
 ---
 
@@ -294,13 +346,15 @@ All `/api/v1/*` routes require `X-API-Key`.
 | Group | Endpoints |
 |---|---|
 | **Operations** | `GET /healthz` · `GET /readyz` · `GET /metrics` |
-| **Targets, Scopes & AuthZ** | `POST /api/v1/targets` · `GET /api/v1/targets` · `POST /api/v1/targets/{id}/verify` · `POST /api/v1/scopes` · `POST /api/v1/authorizations` |
+| **Targets, Scopes & AuthZ** | `POST /api/v1/targets` · `GET /api/v1/targets` · `GET /api/v1/targets/{id}/verification-instructions` · `POST /api/v1/targets/{id}/verify` · `POST /api/v1/targets/{id}/reverify` · `POST /api/v1/scopes` · `POST /api/v1/scopes/check` · `POST /api/v1/authorizations` |
 | **Contracts, Artifacts & Auth** | `POST /api/v1/inventory` · `POST /api/v1/ws-contracts` · `GET /api/v1/targets/{id}/assets` · `POST /api/v1/artifacts` · `GET /api/v1/artifacts` · `GET /api/v1/artifacts/{id}` · `POST /api/v1/auth-profiles` |
-| **Plans & Scans** | `POST /api/v1/scan-plans` · `POST /api/v1/scan-plans/{id}/approve` · `POST /api/v1/scans` · `GET /api/v1/scans/{id}` · `POST /api/v1/scans/{id}/cancel` |
+| **Plans & Scans** | `POST /api/v1/scan-plans` · `POST /api/v1/scan-plans/{id}/approve` · `POST /api/v1/scans` · `GET /api/v1/scans/{id}` · `GET /api/v1/scans/{id}/diff?base_scan_id={base}` · `POST /api/v1/scans/{id}/cancel` |
 | **Findings & Lifecycle** | `GET /api/v1/findings` · `GET /api/v1/findings/{id}` · `POST /api/v1/findings/{id}/transition` · `POST /api/v1/findings/{id}/assign` · `POST /api/v1/findings/{id}/remediations` · `POST /api/v1/findings/{id}/remediations/{rem_id}/approve` · `POST /api/v1/findings/{id}/retests` · `POST /api/v1/findings/{id}/retests/decide` |
 | **Reports & Audit** | `POST /api/v1/reports` · `GET /api/v1/reports/{id}` · `GET /api/v1/audit-events` |
 | **Plugins & Threat Context** | `GET /api/v1/plugins` · `POST /api/v1/threat-lookup` · `POST /api/v1/finding-drafts` |
-| **Tenant Governance & Billing** | `GET/PUT /api/v1/tenant/quota` · `GET/PUT /api/v1/tenant/rate-limit` · `GET/PUT /api/v1/tenant/retention` · `POST /api/v1/credentials/{id}/rotate` · `POST /api/v1/credentials/{id}/revoke` · `PUT /api/v1/tenant/billing/pricing` · `POST/GET /api/v1/tenant/billing/invoices` · `GET /api/v1/tenant/billing/invoices/{id}/document` · `POST .../issue` · `POST .../payments` |
+| **Tenant Governance & Billing** | `POST /api/v1/tenant/agent-enroll` · `GET/PUT /api/v1/tenant/quota` · `GET/PUT /api/v1/tenant/rate-limit` · `GET/PUT /api/v1/tenant/retention` · `POST /api/v1/credentials/{id}/rotate` · `POST /api/v1/credentials/{id}/revoke` · `PUT /api/v1/tenant/billing/pricing` · `POST/GET /api/v1/tenant/billing/invoices` · `GET /api/v1/tenant/billing/invoices/{id}/document` · `POST .../issue` · `POST .../payments` |
+
+New audit actions: `target.reverify`, `scope.check` (records host, allowed and code only, never the full URL or query), and `agent.enroll` (records the role only, never the plaintext key). `POST /api/v1/scopes/check` drops URL userinfo, query and fragment before echoing the checked URL. Cross-tenant reads on the new target and scan endpoints return `404`; `POST /api/v1/tenant/agent-enroll` requires an admin role (`security_lead` or `tenant_admin`) and returns the key once.
 
 ---
 
@@ -315,7 +369,7 @@ uv run mypy apps/api/sentriqon_api        # strict type checking
 ```
 
 - Schema is managed exclusively via Alembic migrations (`migrations/`, ADR-0021); `main.py`, `run_worker.py`, `bootstrap.py`, `local_agent.py`, `sentriqon setup`, and `sentriqon update` all run `alembic upgrade head`.
-- To also execute the 3 PostgreSQL RLS & concurrency tests, set `SENTRIQON_TEST_POSTGRES_URL` to a running PostgreSQL 18 test instance before running `uv run pytest`.
+- The 3 PostgreSQL RLS tests normally use a disposable local PostgreSQL cluster. `pytest` starts a temporary cluster automatically when it finds PostgreSQL server binaries (`initdb`, `pg_ctl`, `createdb`) on `PATH` or under `/usr/lib/postgresql/*/bin`. To use your own database instead, set `SENTRIQON_TEST_POSTGRES_URL` to a running PostgreSQL 18 test instance before running `uv run pytest`. If no server binaries exist and the variable is unset, those 3 tests skip.
 - Tests use lab fixtures only and never contact external third-party targets.
 
 ---

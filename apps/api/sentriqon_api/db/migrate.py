@@ -56,3 +56,48 @@ def alembic_config(database_url: str | None = None) -> Config:
 def upgrade_head(database_url: str | None = None) -> None:
     """Run ``alembic upgrade head`` for ``database_url`` (or the env default)."""
     command.upgrade(alembic_config(database_url), "head")
+
+
+def revision_info(database_url: str | None = None) -> tuple[str | None, str | None]:
+    """Return ``(current_revision, head_revision)`` without changing the DB."""
+    from alembic.runtime.migration import MigrationContext
+    from alembic.script import ScriptDirectory
+
+    from sentriqon_api.db.session import make_engine
+
+    config = alembic_config(database_url)
+    head = ScriptDirectory.from_config(config).get_current_head()
+    if database_url is None:
+        from sentriqon_api.config import load_settings
+
+        database_url = load_settings().database_url
+    engine = make_engine(database_url)
+    try:
+        with engine.connect() as connection:
+            current = MigrationContext.configure(connection).get_current_revision()
+    finally:
+        engine.dispose()
+    return current, head
+
+
+def backup_sqlite(database_url: str | None = None) -> Path | None:
+    """Copy a file-backed SQLite database beside itself before an upgrade."""
+    import shutil
+    from datetime import UTC, datetime
+
+    if database_url is None:
+        from sentriqon_api.config import load_settings
+
+        database_url = load_settings().database_url
+    if not database_url.startswith("sqlite:///"):
+        return None
+    raw_path = database_url[len("sqlite:///") :]
+    if raw_path in {"", ":memory:"}:
+        return None
+    path = Path(raw_path)
+    if not path.is_file():
+        return None
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    backup = path.with_name(f"{path.name}.bak-{stamp}")
+    shutil.copy2(path, backup)
+    return backup

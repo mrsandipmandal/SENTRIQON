@@ -62,6 +62,19 @@ class VerifyRequest(BaseModel):
     observed_token: str = Field(min_length=1, max_length=64)
 
 
+class TargetVerificationOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target_id: str
+    token: str
+    dns_txt_name: str
+    dns_txt_value: str
+    http_file_path: str
+    http_file_content: str
+    http_meta_tag: str
+    verified_at: str | None = None
+
+
 # --- scopes / authorization ------------------------------------------------ #
 
 
@@ -98,6 +111,23 @@ class ScopeOut(OrmModel):
     status: str
     expires_at: datetime
     created_at: datetime
+
+
+class ScopeCheckIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    url: str = Field(min_length=1, max_length=2048)
+    scope_id: str | None = None
+
+
+class ScopeCheckOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    url: str
+    allowed: bool
+    scope_id: str | None
+    code: str
+    detail: str
 
 
 class AuthorizationCreate(BaseModel):
@@ -227,6 +257,17 @@ class FindingDetailOut(FindingOut):
     retests: list[RetestOut] = []
 
 
+class FindingDiffOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    base_scan_id: str
+    new_scan_id: str
+    new: list[FindingOut]
+    fixed: list[FindingOut]
+    persisting: list[FindingOut]
+    counts: dict[str, int]
+
+
 class FindingTransitionIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -350,6 +391,23 @@ class CredentialIssuedOut(BaseModel):
     credential_id: str
     api_key: str
     role: str
+    note: str
+
+
+class AgentEnrollIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: Literal["security_analyst", "security_lead"] = "security_analyst"
+
+
+class AgentEnrollOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    credential_id: str
+    api_key: str
+    role: str
+    tenant_id: str
+    api_base: str
     note: str
 
 

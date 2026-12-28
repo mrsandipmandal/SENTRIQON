@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from sentriqon_api.db.models import ApiCredential, Membership, Tenant, User
+from sentriqon_api.errors import NotFound, PolicyViolation
 from sentriqon_api.security.keys import generate_api_key
 
 
@@ -69,3 +70,31 @@ def bootstrap_admin(
     add_membership(session, tenant_id=tenant.id, user_id=user.id, role=role)
     _, plaintext = issue_credential(session, tenant_id=tenant.id, user_id=user.id, role=role)
     return tenant, plaintext
+
+
+_LOCAL_AGENT_ROLES = frozenset({"security_analyst", "security_lead"})
+
+
+def enroll_local_agent(
+    session: Session, *, tenant_id: str, role: str = "security_analyst"
+) -> tuple[ApiCredential, str]:
+    """Issue one API credential for the Local Agent process on this tenant."""
+    if role not in _LOCAL_AGENT_ROLES:
+        raise PolicyViolation(
+            "agent_role_not_allowed",
+            "local agent role must be security_analyst or security_lead",
+            status_code=400,
+        )
+    tenant = session.scalar(select(Tenant).where(Tenant.id == tenant_id))
+    if tenant is None:
+        raise NotFound("tenant not found")
+    email = f"local-agent@{tenant.slug}.sentriqon.local"
+    user = session.scalar(select(User).where(User.email == email))
+    if user is None:
+        user = create_user(session, email=email, display_name="Local Agent")
+    member = session.scalar(
+        select(Membership).where(Membership.tenant_id == tenant_id, Membership.user_id == user.id)
+    )
+    if member is None:
+        add_membership(session, tenant_id=tenant_id, user_id=user.id, role=role)
+    return issue_credential(session, tenant_id=tenant_id, user_id=user.id, role=role)

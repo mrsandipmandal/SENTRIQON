@@ -35,6 +35,8 @@ class Settings:
     cors_allowed_origins: str = ""
     #: Tenant id for the MCP server (from setup config). Empty means unset.
     tenant_id: str = ""
+    #: Opt-in live HTTP transport for the bounded availability runner.
+    availability_http_transport: bool = False
 
 
 CONFIG_FILE = Path.home() / ".config" / "sentriqon" / ".env"
@@ -79,4 +81,6 @@ def load_settings() -> Settings:
         plugin_public_key_file=_env("SENTRIQON_PLUGIN_PUBLIC_KEY", ""),
         cors_allowed_origins=_env("SENTRIQON_CORS_ALLOWED_ORIGINS", ""),
         tenant_id=_env("SENTRIQON_TENANT_ID", ""),
+        availability_http_transport=_env("SENTRIQON_AVAILABILITY_HTTP_TRANSPORT", "0")
+        in {"1", "true", "True"},
     )

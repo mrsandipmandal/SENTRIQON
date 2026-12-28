@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime
+from urllib.parse import urlsplit, urlunsplit
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -109,3 +112,92 @@ def active_authorization(
 def scope_is_active(scope: Scope, now: datetime | None = None) -> bool:
     moment = now or utcnow()
     return scope.status == "active" and as_utc(scope.expires_at) > moment
+
+
+def list_scopes(session: Session, *, tenant_id: str, target_id: str | None = None) -> list[Scope]:
+    stmt = select(Scope).where(Scope.tenant_id == tenant_id)
+    if target_id:
+        stmt = stmt.where(Scope.target_id == target_id)
+    return list(session.scalars(stmt.order_by(Scope.created_at)))
+
+
+def _public_url(url: str) -> str:
+    """Drop userinfo, query and fragment before echoing a checked URL."""
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return ""
+    host = parts.hostname or ""
+    if not host:
+        return ""
+    if ":" in host:
+        host = f"[{host}]"
+    netloc = f"{host}:{port}" if port else host
+    return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
+
+
+def check_scope_url(
+    session: Session,
+    *,
+    tenant_id: str,
+    url: str,
+    scope_id: str | None = None,
+    now: datetime | None = None,
+    resolver: Callable[[str], list[str]] | None = None,
+) -> dict[str, object]:
+    """Run the egress guard on one URL without creating a plan or scan."""
+    from sentriqon_api.scanning.egress import EgressDenied, EgressGuard
+
+    moment = now or utcnow()
+    if scope_id:
+        candidates = [get_scope(session, tenant_id=tenant_id, scope_id=scope_id)]
+    else:
+        candidates = [
+            scope
+            for scope in list_scopes(session, tenant_id=tenant_id)
+            if scope_is_active(scope, moment)
+        ]
+    public_url = _public_url(url)
+    if not candidates:
+        return {
+            "url": public_url,
+            "allowed": False,
+            "scope_id": None,
+            "code": "no_active_scope",
+            "detail": "no active scope exists for this tenant",
+        }
+    first_denial: tuple[str, str, str | None] | None = None
+    for scope in candidates:
+        if not scope_is_active(scope, moment):
+            if first_denial is None:
+                first_denial = ("scope_inactive", "scope is expired or inactive", scope.id)
+            continue
+        guard = EgressGuard.from_scope(scope)
+        if resolver is not None:
+            guard = replace(guard, resolver=resolver)
+        try:
+            guard.check_url(url)
+        except EgressDenied as exc:
+            if first_denial is None:
+                first_denial = (exc.code, exc.detail, scope.id)
+            continue
+        return {
+            "url": public_url,
+            "allowed": True,
+            "scope_id": scope.id,
+            "code": "allowed",
+            "detail": "URL passes the egress guard for this scope",
+        }
+    code, detail, denied_scope = first_denial or (
+        "host_not_in_scope",
+        "URL is not allowed by any scope",
+        None,
+    )
+    return {
+        "url": public_url,
+        "allowed": False,
+        "scope_id": denied_scope,
+        "code": code,
+        "detail": detail,
+    }

@@ -3,7 +3,7 @@
 A stdio JSON-RPC 2.0 server. Methods:
 
 - ``initialize`` — handshake, returns protocolVersion and tool list.
-- ``tools/list`` — the six tools from ``sentriqon_api.mcp.contracts``.
+- ``tools/list`` — the contract tools from ``sentriqon_api.mcp.contracts``.
 - ``tools/call`` — execute one tool against a Session.
 
 The server never scans. It calls the same service layer the REST API
@@ -33,12 +33,18 @@ except ModuleNotFoundError:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "api"))
 
 from sentriqon_api.mcp.contracts import (  # noqa: E402
+    AuditListInput,
+    FindingsListInput,
     QuotaStatusOutput,
     RemediationGenerateInput,
     RemediationGenerateOutput,
     ReportGenerateInput,
+    ReportsListInput,
     RetestCreateInput,
+    ScanPlansListInput,
     ScanStartInput,
+    ScopesListInput,
+    TargetsListInput,
     ThreatLookupInput,
     ThreatLookupOutput,
     ThreatMatchOutput,
@@ -135,6 +141,63 @@ TOOLS: list[dict[str, Any]] = [
         "name": "sentriqon_billing_summary",
         "description": "Read-only invoice list for this tenant. No charge, no payment.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "sentriqon_targets_list",
+        "description": "Read-only list of targets for this tenant. IDs and metadata only.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "sentriqon_scopes_list",
+        "description": "Read-only list of scopes for this tenant, optionally for one target.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"target_id": {"type": "string"}},
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "sentriqon_scan_plans_list",
+        "description": "Read-only list of scan plans for this tenant.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"status": {"type": "string", "enum": ["awaiting_approval", "approved"]}},
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "sentriqon_findings_list",
+        "description": "Read-only finding list for this tenant, with ID filters only.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "scan_id": {"type": "string"},
+                "severity": {
+                    "type": "string",
+                    "enum": ["critical", "high", "medium", "low", "info"],
+                },
+                "status": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "sentriqon_reports_list",
+        "description": "Read-only report list for this tenant, optionally one scan.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"scan_id": {"type": "string"}},
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "sentriqon_audit_list",
+        "description": "Read-only recent audit events for this tenant.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 200}},
+            "additionalProperties": False,
+        },
     },
 ]
 
@@ -275,6 +338,146 @@ def _call_tool(name: str, arguments: dict[str, Any], tenant_id: str, actor: str)
             return {
                 "invoices": [billing_service.invoice_view(session, item) for item in invoices],
                 "note": "Ledger only. No provider charge; payments are records.",
+            }
+        if name == "sentriqon_targets_list":
+            from sentriqon_api.services import targets as targets_service
+
+            TargetsListInput.model_validate(arguments)
+            return {
+                "targets": [
+                    {
+                        "target_id": target.id,
+                        "kind": target.kind,
+                        "value": target.value,
+                        "verification_status": target.verification_status,
+                        "verified_at": (
+                            target.verified_at.isoformat() if target.verified_at else None
+                        ),
+                        "created_at": target.created_at.isoformat(),
+                    }
+                    for target in targets_service.list_targets(session, tenant_id=tid)
+                ]
+            }
+        if name == "sentriqon_scopes_list":
+            from sentriqon_api.services import scopes as scopes_service
+
+            inp = ScopesListInput.model_validate(arguments)
+            return {
+                "scopes": [
+                    {
+                        "scope_id": scope.id,
+                        "target_id": scope.target_id,
+                        "hosts": list(scope.hosts),
+                        "url_prefixes": list(scope.url_prefixes),
+                        "ports": list(scope.ports),
+                        "environment": scope.environment,
+                        "status": scope.status,
+                        "expires_at": scope.expires_at.isoformat(),
+                        "created_at": scope.created_at.isoformat(),
+                    }
+                    for scope in scopes_service.list_scopes(
+                        session, tenant_id=tid, target_id=inp.target_id
+                    )
+                ]
+            }
+        if name == "sentriqon_scan_plans_list":
+            from sentriqon_api.services import approvals as approvals_service
+
+            inp = ScanPlansListInput.model_validate(arguments)
+            return {
+                "plans": [
+                    {
+                        "plan_id": plan.id,
+                        "target_id": plan.target_id,
+                        "scope_id": plan.scope_id,
+                        "profile": plan.profile,
+                        "environment": plan.environment,
+                        "adapter_ids": list(plan.adapter_ids),
+                        "status": plan.status,
+                        "created_at": plan.created_at.isoformat(),
+                    }
+                    for plan in approvals_service.list_plans(
+                        session, tenant_id=tid, status=inp.status
+                    )
+                ]
+            }
+        if name == "sentriqon_findings_list":
+            from sentriqon_api.services import findings as findings_service
+
+            inp = FindingsListInput.model_validate(arguments)
+            return {
+                "findings": [
+                    {
+                        "finding_id": finding.id,
+                        "scan_id": finding.scan_id,
+                        "title": finding.title,
+                        "category": finding.category,
+                        "severity": finding.severity,
+                        "confidence": finding.confidence,
+                        "status": finding.status,
+                        "affected_location": finding.affected_location,
+                        "first_seen": finding.first_seen.isoformat(),
+                        "last_seen": finding.last_seen.isoformat(),
+                    }
+                    for finding in findings_service.list_findings(
+                        session,
+                        tenant_id=tid,
+                        scan_id=inp.scan_id,
+                        severity=inp.severity,
+                        status=inp.status,
+                    )
+                ]
+            }
+        if name == "sentriqon_reports_list":
+            from sqlalchemy import select
+
+            from sentriqon_api.db.models import Report
+
+            inp = ReportsListInput.model_validate(arguments)
+            stmt = select(Report).where(Report.tenant_id == tid)
+            if inp.scan_id:
+                stmt = stmt.where(Report.scan_id == inp.scan_id)
+            rows = list(session.scalars(stmt.order_by(Report.created_at.desc()).limit(100)))
+            return {
+                "reports": [
+                    {
+                        "report_id": report.id,
+                        "scan_id": report.scan_id,
+                        "format": report.format,
+                        "status": report.status,
+                        "sha256": report.sha256,
+                        "created_at": report.created_at.isoformat(),
+                    }
+                    for report in rows
+                ]
+            }
+        if name == "sentriqon_audit_list":
+            from sqlalchemy import select
+
+            from sentriqon_api.db.models import AuditEvent
+
+            inp = AuditListInput.model_validate(arguments)
+            rows = list(
+                session.scalars(
+                    select(AuditEvent)
+                    .where(AuditEvent.tenant_id == tid)
+                    .order_by(AuditEvent.created_at.desc())
+                    .limit(inp.limit)
+                )
+            )
+            return {
+                "events": [
+                    {
+                        "event_id": event.id,
+                        "actor": event.actor,
+                        "action": event.action,
+                        "object_type": event.object_type,
+                        "object_id": event.object_id,
+                        "detail": dict(event.detail),
+                        "created_at": event.created_at.isoformat(),
+                    }
+                    for event in rows
+                ]
             }
         raise ValueError(f"unknown tool: {name}")
     finally:

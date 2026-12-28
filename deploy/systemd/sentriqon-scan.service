@@ -1,0 +1,20 @@
+# Sentriqon scheduled scan queueing (systemd production shape, ADR-0027).
+# Queues scans for approved plans with a valid approval; idempotent per UTC
+# day. The full scan gate and worker revalidation still apply.
+[Unit]
+Description=Sentriqon scheduled scan queueing
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=sentriqon
+Group=sentriqon
+WorkingDirectory=/opt/sentriqon
+EnvironmentFile=/etc/sentriqon/sentriqon.env
+ExecStart=/opt/sentriqon/.venv/bin/python scripts/run_scheduled_scans.py
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/sentriqon

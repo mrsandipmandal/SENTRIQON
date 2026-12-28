@@ -41,6 +41,20 @@ def test_retention_and_billing_units_have_daily_and_monthly_timers() -> None:
     assert "OnCalendar=*-*-01 02:00:00" in _read("sentriqon-billing.timer")
 
 
+def test_scheduled_scan_units_queue_without_running_worker() -> None:
+    service = _read("sentriqon-scan.service")
+    assert "Type=oneshot" in service
+    assert "User=sentriqon" in service
+    assert "scripts/run_scheduled_scans.py" in service
+    assert "run_worker" not in service
+    assert "EnvironmentFile=/etc/sentriqon/sentriqon.env" in service
+    timer = _read("sentriqon-scan.timer")
+    assert "OnCalendar=hourly" in timer
+    assert "Persistent=true" in timer
+    assert "Unit=sentriqon-scan.service" in timer
+    assert "WantedBy=timers.target" in timer
+
+
 def test_worker_user_unit_runs_worker_script_only() -> None:
     text = _read("user/sentriqon-worker.service")
     assert "scripts/run_worker.py --once" in text

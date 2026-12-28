@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Sentriqon scheduled scan queueing hourly (once per UTC day per plan)
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+Unit=sentriqon-scan.service
+
+[Install]
+WantedBy=timers.target

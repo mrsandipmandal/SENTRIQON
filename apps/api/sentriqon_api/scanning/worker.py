@@ -380,6 +380,13 @@ def _run_scan_locked(
 
         try:
             adapter = get_adapter(plugin_id)
+            if plugin_id == "availability" and load_settings().availability_http_transport:
+                from sentriqon_api.scanning.adapters.availability import AvailabilityAdapter  # noqa: PLC0415
+                from sentriqon_api.scanning.availability_http import (  # noqa: PLC0415
+                    HttpAvailabilityTransport,
+                )
+
+                adapter = AvailabilityAdapter(transport=HttpAvailabilityTransport(egress))
             if plugin_id == "threat-intel-static":
                 adapter.inject_session(session)  # type: ignore[attr-defined]
             tool_run.plugin_version = adapter.version

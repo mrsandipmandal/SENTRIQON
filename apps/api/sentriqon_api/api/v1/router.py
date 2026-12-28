@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from urllib.parse import urlsplit
+
 from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -23,7 +25,7 @@ from sentriqon_api.db.models import AuditEvent, Finding, FindingEvidence, Report
 from sentriqon_api.errors import NotFound
 from sentriqon_api.scanning import pdf as pdf_service
 from sentriqon_api.scanning import reports as reports_service
-from sentriqon_api.services import approvals, audit, billing, inventory, scopes, targets
+from sentriqon_api.services import approvals, audit, billing, identity, inventory, scopes, targets
 from sentriqon_api.services import artifacts as artifacts_service
 from sentriqon_api.services import findings as findings_service
 from sentriqon_api.services import quotas as quotas_service
@@ -101,6 +103,73 @@ def verify_target(
     )
     session.commit()
     return schemas.TargetOut.model_validate(target)
+
+
+@router.get(
+    "/targets/{target_id}/verification-instructions",
+    response_model=schemas.TargetVerificationOut,
+)
+def target_verification_instructions(
+    target_id: str,
+    principal: Principal = Depends(_write_access),
+    session: Session = Depends(authenticated_session),
+) -> schemas.TargetVerificationOut:
+    target = targets.get_target(session, tenant_id=principal.tenant_id, target_id=target_id)
+    return schemas.TargetVerificationOut.model_validate(targets.verification_instructions(target))
+
+
+@router.post("/targets/{target_id}/reverify", response_model=schemas.TargetOut)
+def reverify_target(
+    target_id: str,
+    principal: Principal = Depends(_write_access),
+    session: Session = Depends(authenticated_session),
+) -> schemas.TargetOut:
+    target = targets.restart_verification(
+        session, tenant_id=principal.tenant_id, target_id=target_id
+    )
+    audit.record(
+        session,
+        tenant_id=principal.tenant_id,
+        actor=principal.actor,
+        action="target.reverify",
+        object_type="target",
+        object_id=target.id,
+    )
+    session.commit()
+    return schemas.TargetOut.model_validate(target)
+
+
+@router.post("/scopes/check", response_model=schemas.ScopeCheckOut)
+def check_scope(
+    body: schemas.ScopeCheckIn,
+    principal: Principal = Depends(_read_access),
+    session: Session = Depends(authenticated_session),
+) -> schemas.ScopeCheckOut:
+    result = scopes.check_scope_url(
+        session,
+        tenant_id=principal.tenant_id,
+        url=body.url,
+        scope_id=body.scope_id,
+    )
+    try:
+        host = (urlsplit(body.url).hostname or "").lower()[:255]
+    except ValueError:
+        host = ""
+    audit.record(
+        session,
+        tenant_id=principal.tenant_id,
+        actor=principal.actor,
+        action="scope.check",
+        object_type="scope",
+        object_id=str(result["scope_id"] or "none"),
+        detail={
+            "host": host,
+            "allowed": bool(result["allowed"]),
+            "code": str(result["code"]),
+        },
+    )
+    session.commit()
+    return schemas.ScopeCheckOut.model_validate(result)
 
 
 @router.post("/scopes", response_model=schemas.ScopeOut, status_code=201)
@@ -257,6 +326,29 @@ def get_scan(
     return schemas.ScanOut.model_validate(scan)
 
 
+@router.get("/scans/{scan_id}/diff", response_model=schemas.FindingDiffOut)
+def scan_diff(
+    scan_id: str,
+    base_scan_id: str = Query(min_length=1, max_length=64),
+    principal: Principal = Depends(_read_access),
+    session: Session = Depends(authenticated_session),
+) -> schemas.FindingDiffOut:
+    diff = findings_service.diff_scans(
+        session,
+        tenant_id=principal.tenant_id,
+        base_scan_id=base_scan_id,
+        new_scan_id=scan_id,
+    )
+    return schemas.FindingDiffOut(
+        base_scan_id=base_scan_id,
+        new_scan_id=scan_id,
+        new=[schemas.FindingOut.model_validate(f) for f in diff["new"]],
+        fixed=[schemas.FindingOut.model_validate(f) for f in diff["fixed"]],
+        persisting=[schemas.FindingOut.model_validate(f) for f in diff["persisting"]],
+        counts={key: len(value) for key, value in diff.items()},
+    )
+
+
 @router.post("/scans/{scan_id}/cancel", response_model=schemas.ScanOut)
 def cancel_scan(
     scan_id: str,
@@ -293,13 +385,13 @@ def list_findings(
     principal: Principal = Depends(_read_access),
     session: Session = Depends(authenticated_session),
 ) -> list[schemas.FindingOut]:
-    stmt = select(Finding).where(Finding.tenant_id == principal.tenant_id)
-    if scan_id:
-        stmt = stmt.where(Finding.scan_id == scan_id)
-    if severity:
-        stmt = stmt.where(Finding.severity == severity)
-    stmt = stmt.order_by(Finding.first_seen.desc()).limit(500)
-    return [schemas.FindingOut.model_validate(f) for f in session.scalars(stmt)]
+    findings = findings_service.list_findings(
+        session,
+        tenant_id=principal.tenant_id,
+        scan_id=scan_id,
+        severity=severity,
+    )
+    return [schemas.FindingOut.model_validate(f) for f in findings]
 
 
 @router.get("/findings/{finding_id}", response_model=schemas.FindingDetailOut)
@@ -592,6 +684,36 @@ def set_tenant_retention(
     session.commit()
     return schemas.RetentionOut.model_validate(
         retention_service.retention_status(session, tenant_id=principal.tenant_id)
+    )
+
+
+@router.post("/tenant/agent-enroll", response_model=schemas.AgentEnrollOut, status_code=201)
+def enroll_agent(
+    body: schemas.AgentEnrollIn,
+    request: Request,
+    principal: Principal = Depends(_admin_access),
+    session: Session = Depends(authenticated_session),
+) -> schemas.AgentEnrollOut:
+    record, plaintext = identity.enroll_local_agent(
+        session, tenant_id=principal.tenant_id, role=body.role
+    )
+    audit.record(
+        session,
+        tenant_id=principal.tenant_id,
+        actor=principal.actor,
+        action="agent.enroll",
+        object_type="credential",
+        object_id=record.id,
+        detail={"role": record.role},
+    )
+    session.commit()
+    return schemas.AgentEnrollOut(
+        credential_id=record.id,
+        api_key=plaintext,
+        role=record.role,
+        tenant_id=principal.tenant_id,
+        api_base=str(request.base_url).rstrip("/"),
+        note="One-time API key for the Local Agent. Store it in agent.env (mode 0600).",
     )
 
 

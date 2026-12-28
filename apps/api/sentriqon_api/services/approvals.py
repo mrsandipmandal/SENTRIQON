@@ -120,6 +120,13 @@ def get_plan(session: Session, *, tenant_id: str, plan_id: str) -> ScanPlan:
     return plan
 
 
+def list_plans(session: Session, *, tenant_id: str, status: str | None = None) -> list[ScanPlan]:
+    stmt = select(ScanPlan).where(ScanPlan.tenant_id == tenant_id)
+    if status:
+        stmt = stmt.where(ScanPlan.status == status)
+    return list(session.scalars(stmt.order_by(ScanPlan.created_at)))
+
+
 def get_approval(session: Session, *, tenant_id: str, approval_id: str) -> Approval:
     approval = session.scalar(
         select(Approval).where(Approval.id == approval_id, Approval.tenant_id == tenant_id)
