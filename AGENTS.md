@@ -103,6 +103,13 @@ sentriqon update
 # (default "mcp"), SENTRIQON_DATABASE_URL, SENTRIQON_ARTIFACT_DIR (same as API).
 # CORS: SENTRIQON_CORS_ALLOWED_ORIGINS (comma-separated). Empty = localhost only.
 ```
+### Windows and macOS
+
+The MCP server and CLI run on Windows and macOS. The external scanner tools and
+the `bwrap`/`systemd-run` sandbox are Linux-only. On Windows use WSL2; on macOS
+use a Linux VM or container. `sentriqon setup install tools` exits with a clear
+message on non-Linux hosts.
+
 `sentriqon_api` is **not installed**. Pytest resolves it via `pythonpath`;
 uvicorn needs `--app-dir apps/api` (or `PYTHONPATH=apps/api`). Scripts do the same
 via `sys.path` manipulation.

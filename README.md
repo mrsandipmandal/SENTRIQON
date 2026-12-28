@@ -148,6 +148,10 @@ uv tool upgrade sentriqon   # or: pipx upgrade sentriqon
 sentriqon update
 ```
 
+### Windows and macOS
+
+The MCP server and CLI run on Windows and macOS. The external scanner tools and the `bwrap`/`systemd-run` sandbox are Linux-only. On Windows use WSL2; on macOS use a Linux VM or container. `sentriqon setup install tools` exits with a clear message on non-Linux hosts.
+
 ### MCP Client Config (Claude Desktop / Cursor)
 
 After running `sentriqon setup`, run `sentriqon mcp setup` to detect installed MCP clients (Claude Desktop, Claude Code, Cursor, VS Code, Windsurf, Cline, Roo Code, Continue, Zed, JetBrains, Gemini CLI, Codex, Copilot CLI, OpenCode, Goose) on Windows, macOS and Linux, select the ones to register, and save with a `.bak` backup. `sentriqon setup` also offers this at the end unless `--no-mcp` is passed.

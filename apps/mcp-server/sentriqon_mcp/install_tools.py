@@ -951,6 +951,13 @@ def install_tool(tool: PinnedTool, tools_dir: Path, *, force: bool) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    if not sys.platform.startswith("linux"):
+        print(
+            "sentriqon setup install tools: scanner tools are Linux-only; "
+            "on Windows use WSL2, on macOS use a Linux VM or container.",
+            file=sys.stderr,
+        )
+        return 2
     parser = argparse.ArgumentParser(
         prog="sentriqon setup install tools",
         description="Install all pinned TOOLCHAIN tools with local patches.",
